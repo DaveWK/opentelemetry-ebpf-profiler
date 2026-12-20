@@ -32,8 +32,17 @@ func TestSupported(t *testing.T) {
 	case "amd64", "arm64":
 		require.Equal(t, AllInterpreters(), cfg)
 	default:
-		require.Empty(t, cfg.Loaders())
+		// Only the symbolization of Go frames is implemented.
+		require.Len(t, cfg.Loaders(), 1)
+		require.False(t, cfg.Go.IsSymbolizationDisabled())
 		require.True(t, cfg.Go.IsLabelsDisabled())
+		cfg.Go = NoInterpreters().Go
+		require.Equal(t, NoInterpreters(), cfg)
+
+		cfg = AllInterpreters()
+		cfg.Go.Disabled = true
+		cfg = cfg.Supported()
+		require.Empty(t, cfg.Loaders())
 	}
 }
 
