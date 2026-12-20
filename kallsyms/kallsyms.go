@@ -74,6 +74,20 @@ func compareSymbol(a, b symbol) int {
 	return int(int64(a.index) - int64(b.index))
 }
 
+// isIgnoredSymbol checks if the symbol is a local label or a mapping symbol, as
+// is_mapping_symbol() of the kernel does. The kernel leaves them out of its own
+// kallsyms, and ignores them in the symbols of a module when it looks up the
+// symbol of an address. The kallsyms of a module list them while it is loaded,
+// and they can have the address of a function, such as the '$x' which marks the
+// start of code on arm64 and riscv64.
+// https://github.com/torvalds/linux/blob/v6.19/include/linux/module_symbol.h
+func isIgnoredSymbol(name string) bool {
+	if strings.HasPrefix(name, ".L") || strings.HasPrefix(name, "L0") {
+		return true
+	}
+	return strings.HasPrefix(name, "$")
+}
+
 // Module contains symbols and metadata for one kernel module.
 type Module struct {
 	mapping libpf.FrameMapping
@@ -531,6 +545,9 @@ func (s *Symbolizer) updateSymbolsFrom(r io.Reader) error {
 		default:
 			if mod.start == 0 {
 				mod.start = libpf.Address(address)
+			}
+			if isIgnoredSymbol(fields[2]) {
+				continue
 			}
 			if addr := libpf.Address(address); addr >= mod.start && addr < mod.end {
 				// Add symbol to the module symbols

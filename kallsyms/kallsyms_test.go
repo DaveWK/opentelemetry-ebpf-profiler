@@ -72,6 +72,43 @@ func TestAliasedSymbols(t *testing.T) {
 	assertSymbol(t, s, libpf.Address(funcAddr(numFuncs)+0x40), Kernel, "handle_exception", 0x40)
 }
 
+// TestIgnoredSymbols checks that the local labels and mapping symbols are not
+// returned, as the kernel ignores them: neither when they have the address of a
+// function, nor for the code after them.
+func TestIgnoredSymbols(t *testing.T) {
+	oldLoadModuleMetadata := loadModuleMetadata
+	loadModuleMetadata = func(_ *Module, _ string, _ int64) bool { return true }
+	t.Cleanup(func() {
+		loadModuleMetadata = oldLoadModuleMetadata
+	})
+
+	data := `ffffffff80000000 T _text
+ffffffff80001000 T func_a
+ffffffff80001000 t $x
+ffffffff80002000 T _etext
+ffffffffc0100000 t $x	[mod]
+ffffffffc0100000 t mod_func	[mod]
+ffffffffc0100040 t $d	[mod]
+ffffffffc0100048 t $x	[mod]
+ffffffffc0100080 t .Ltmp1	[mod]
+ffffffffc01000c0 t L0_label	[mod]
+ffffffffc0100100 t mod_func2	[mod]
+ffffffffc0100100 t $x.1	[mod]
+ffffffffc0100140 t $xrv64i2p1_m2p0	[mod]
+`
+	s := &Symbolizer{}
+	require.NoError(t, s.updateSymbolsFrom(strings.NewReader(data)))
+
+	assertSymbol(t, s, 0xffffffff80001000, Kernel, "func_a", 0)
+	assertSymbol(t, s, 0xffffffffc0100000, "mod", "mod_func", 0)
+	assertSymbol(t, s, 0xffffffffc0100044, "mod", "mod_func", 0x44)
+	assertSymbol(t, s, 0xffffffffc0100048, "mod", "mod_func", 0x48)
+	assertSymbol(t, s, 0xffffffffc0100090, "mod", "mod_func", 0x90)
+	assertSymbol(t, s, 0xffffffffc01000c4, "mod", "mod_func", 0xc4)
+	assertSymbol(t, s, 0xffffffffc0100100, "mod", "mod_func2", 0)
+	assertSymbol(t, s, 0xffffffffc0100150, "mod", "mod_func2", 0x50)
+}
+
 func TestKallSyms(t *testing.T) {
 	// override the metadata loading to avoid mixing data from running system
 	oldLoadModuleMetadata := loadModuleMetadata
