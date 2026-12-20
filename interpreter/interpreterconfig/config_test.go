@@ -36,3 +36,19 @@ func TestSupported(t *testing.T) {
 		require.True(t, cfg.Go.IsLabelsDisabled())
 	}
 }
+
+func TestCustomized(t *testing.T) {
+	require.Empty(t, AllInterpreters().Customized())
+	require.Empty(t, NoInterpreters().Customized())
+
+	cfg := AllInterpreters()
+	cfg.Python.Disabled = true
+	require.Empty(t, cfg.Customized())
+
+	cfg.Ruby.SkipNativeResume = true
+	cfg.Go.Labels.Disabled = true
+	require.Equal(t, []string{"ruby", "go"}, cfg.Customized())
+
+	cfg.Go.Disabled = true
+	require.Equal(t, []string{"ruby"}, cfg.Customized())
+}

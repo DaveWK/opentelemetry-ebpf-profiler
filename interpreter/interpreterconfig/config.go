@@ -5,6 +5,8 @@
 package interpreterconfig // import "go.opentelemetry.io/ebpf-profiler/interpreter/interpreterconfig"
 
 import (
+	"reflect"
+
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/interpreter/beam"
 	"go.opentelemetry.io/ebpf-profiler/interpreter/dotnet"
@@ -54,6 +56,24 @@ func NoInterpreters() Config {
 		LuaJIT:        luajit.Config{BaseConfig: disabled},
 		ThreadContext: threadcontext.Config{BaseConfig: disabled},
 	}
+}
+
+// Customized returns the configuration names of the enabled interpreters whose
+// configuration differs from the default one. These are interpreters which the
+// user named in the configuration. An interpreter which is named with only
+// default values cannot be told from one which is not named.
+func (cfg Config) Customized() []string {
+	var names []string
+	v := reflect.ValueOf(cfg)
+	for i := range v.NumField() {
+		field := v.Field(i)
+		c, ok := reflect.TypeAssert[interpreter.Config](field)
+		if !ok || field.IsZero() || c.IsDisabled() {
+			continue
+		}
+		names = append(names, v.Type().Field(i).Tag.Get("mapstructure"))
+	}
+	return names
 }
 
 // Loaders returns active loaders for all enabled interpreters.

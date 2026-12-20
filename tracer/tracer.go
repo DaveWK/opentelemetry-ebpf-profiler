@@ -331,9 +331,19 @@ func NewTracer(ctx context.Context, cfg *Config) (*Tracer, error) {
 	supportedCfg := *cfg
 	supportedCfg.InterpretersConfig = cfg.InterpretersConfig.Supported()
 	if !reflect.DeepEqual(supportedCfg.InterpretersConfig, cfg.InterpretersConfig) {
-		log.Warnf("Interpreter unwinders, Go labels and thread context are not "+
-			"implemented for %s: ignoring the configuration which enables them",
-			runtime.GOARCH)
+		// Warn only about the interpreters which the user configured. The
+		// default configuration enables all interpreters.
+		kept := supportedCfg.InterpretersConfig.Customized()
+		dropped := slices.DeleteFunc(cfg.InterpretersConfig.Customized(),
+			func(name string) bool { return slices.Contains(kept, name) })
+		if len(dropped) > 0 {
+			log.Warnf("Interpreter unwinders, Go labels and thread context are not "+
+				"implemented for %s: ignoring the configuration of %s",
+				runtime.GOARCH, strings.Join(dropped, ", "))
+		} else {
+			log.Infof("Interpreter unwinders, Go labels and thread context are not "+
+				"implemented for %s: they are disabled", runtime.GOARCH)
+		}
 	}
 	cfg = &supportedCfg
 
