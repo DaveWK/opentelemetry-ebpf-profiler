@@ -4,6 +4,7 @@
 package kallsyms
 
 import (
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -25,6 +26,50 @@ func assertSymbol(t *testing.T, s *Symbolizer, pc libpf.Address,
 			assert.Equal(t, eOffset, offset)
 		}
 	}
+}
+
+// TestAliasedSymbols checks that the first of the symbols with the same address
+// is returned, as the kernel does it. The kernel sorts the markers of its linker
+// script after the other symbols of an address, so that the end marker of a
+// section follows the function which starts the next section.
+func TestAliasedSymbols(t *testing.T) {
+	oldLoadModuleMetadata := loadModuleMetadata
+	loadModuleMetadata = func(_ *Module, _ string, _ int64) bool { return true }
+	t.Cleanup(func() {
+		loadModuleMetadata = oldLoadModuleMetadata
+	})
+
+	const start = uint64(0xffffffff80000000)
+	const numFuncs = 1000
+	funcAddr := func(i int) uint64 {
+		return start + 0x1000 + uint64(i)*0x100
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%016x T _text\n", start)
+	// Have enough symbols for all code paths of the sorting.
+	for i := range numFuncs {
+		fmt.Fprintf(&sb, "%016x T func_%d\n", funcAddr(i), i)
+		if i%10 == 0 {
+			fmt.Fprintf(&sb, "%016x t func_%d_alias\n", funcAddr(i), i)
+			fmt.Fprintf(&sb, "%016x T __section_%d_end\n", funcAddr(i), i)
+			fmt.Fprintf(&sb, "%016x T __section_%d_start\n", funcAddr(i), i+1)
+		}
+	}
+	fmt.Fprintf(&sb, "%016x T handle_exception\n", funcAddr(numFuncs))
+	fmt.Fprintf(&sb, "%016x T __kprobes_text_end\n", funcAddr(numFuncs))
+	fmt.Fprintf(&sb, "%016x T __irqentry_text_start\n", funcAddr(numFuncs))
+	fmt.Fprintf(&sb, "%016x T _etext\n", start+0x200000)
+
+	s := &Symbolizer{}
+	require.NoError(t, s.updateSymbolsFrom(strings.NewReader(sb.String())))
+
+	for i := range numFuncs {
+		name := fmt.Sprintf("func_%d", i)
+		assertSymbol(t, s, libpf.Address(funcAddr(i)), Kernel, name, 0)
+		assertSymbol(t, s, libpf.Address(funcAddr(i)+0xfe), Kernel, name, 0xfe)
+	}
+	assertSymbol(t, s, libpf.Address(funcAddr(numFuncs)), Kernel, "handle_exception", 0)
+	assertSymbol(t, s, libpf.Address(funcAddr(numFuncs)+0x40), Kernel, "handle_exception", 0x40)
 }
 
 func TestKallSyms(t *testing.T) {

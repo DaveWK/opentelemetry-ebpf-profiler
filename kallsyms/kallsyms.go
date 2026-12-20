@@ -62,8 +62,16 @@ type symbol struct {
 	index uint32
 }
 
+// compareSymbol orders the symbols by descending offset. The symbols with the
+// same offset are in the order of kallsyms, which lists the names of the code
+// before the markers of the linker script, such as the end of a section which
+// is the start of the next function. The lookup returns the first one of them,
+// which is also the one the kernel uses for the address.
 func compareSymbol(a, b symbol) int {
-	return int(int64(b.offset) - int64(a.offset))
+	if a.offset != b.offset {
+		return int(int64(b.offset) - int64(a.offset))
+	}
+	return int(int64(a.index) - int64(b.index))
 }
 
 // Module contains symbols and metadata for one kernel module.
