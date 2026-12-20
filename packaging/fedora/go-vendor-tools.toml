@@ -1,0 +1,41 @@
+# go-vendor-tools settings for the Fedora specs (Source2): license detection
+# over the source tree and the vendor tarball, see go-vendor-tools.toml(5).
+
+[general]
+# The packaged Go module and its vendor/ directory.
+go_mod_dir = "packaging/collector"
+
+[licensing]
+detector = "askalono"
+# Licenses of the documentation of a vendored module, which the package does
+# not ship.
+exclude_files = [
+    "packaging/collector/vendor/github.com/opencontainers/go-digest/LICENSE.docs",
+]
+
+# askalono cannot identify these files; read from the files themselves.
+
+# The gopsutil BSD-3-Clause license, followed by the Go BSD-3-Clause license
+# of internal/common/binary.go.
+[[licensing.licenses]]
+path = "packaging/collector/vendor/github.com/shirou/gopsutil/v4/LICENSE"
+sha256sum = "ad1e64b82c04fb2ee6bfe521bff01266971ffaa70500024d4ac767c6033aafb9"
+expression = "BSD-3-Clause"
+
+# BSD-3-Clause, with two copyright lines.
+[[licensing.licenses]]
+path = "packaging/collector/vendor/github.com/twmb/murmur3/LICENSE"
+sha256sum = "4228ef1819124b490d2e6a88e8c5e1348bedf32ff05b8fb5deed49921600e503"
+expression = "BSD-3-Clause"
+
+# MIT for the files ported from libyaml, Apache-2.0 for the rest.
+[[licensing.licenses]]
+path = "packaging/collector/vendor/go.yaml.in/yaml/v3/LICENSE"
+sha256sum = "d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b"
+expression = "MIT AND Apache-2.0"
+
+# The same file as go.yaml.in/yaml/v3.
+[[licensing.licenses]]
+path = "packaging/collector/vendor/gopkg.in/yaml.v3/LICENSE"
+sha256sum = "d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b"
+expression = "MIT AND Apache-2.0"

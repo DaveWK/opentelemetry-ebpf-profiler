@@ -1,0 +1,4 @@
+# The GPL-2.0 text of the eBPF programs is shipped as upstream has it.
+addFilter("incorrect-fsf-address .*/support/ebpf/LICENSE")
+# The collector has no manual page; `otelcol-ebpf-profiler --help` documents it.
+addFilter("no-manual-page-for-binary otelcol-ebpf-profiler")

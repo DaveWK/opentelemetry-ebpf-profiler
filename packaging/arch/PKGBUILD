@@ -1,0 +1,109 @@
+# Maintainer: DaveWK <DaveWK225@protonmail.com>
+#
+# Split package for Arch Linux RISC-V (riscv64): otelcol-ebpf-profiler is
+# built for RVA20U64 (RV64GC, e.g. StarFive VisionFive 2) and
+# otelcol-ebpf-profiler-rvv with GORISCV64=rva23u64, which with Go 1.27 needs
+# RVV 1.0, Zba, Zbb, Zbs and Zicond (e.g. SpacemiT K1, Orange Pi R2S).
+# See packaging/README.md in the source tree.
+
+pkgbase=otelcol-ebpf-profiler
+pkgname=(otelcol-ebpf-profiler otelcol-ebpf-profiler-rvv)
+_collector=0.166.0
+_commit=def5ee7f63a195b3e92aee07a5f22fdabddcf35a
+# Collector version, number of commits and commit of the riscv64 snapshot.
+pkgver=0.166.0.r1605.gdef5ee7
+pkgrel=1
+pkgdesc='OpenTelemetry Collector with the eBPF profiler for riscv64'
+arch=('riscv64')
+url='https://github.com/DaveWK/opentelemetry-ebpf-profiler'
+# Collector and profiler Apache-2.0, eBPF programs GPL-2.0-only, the rest are
+# the Go modules linked into the binary.
+license=('Apache-2.0' 'GPL-2.0-only' 'BSD-2-Clause' 'BSD-3-Clause' 'ISC' 'MIT' 'MPL-2.0')
+depends=('glibc')
+makedepends=('go')
+backup=('etc/otelcol-ebpf-profiler/config.yaml')
+# One debug package for both variants would hold two files at the same path.
+options=('!debug')
+source=("${pkgbase}-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('f1afbce8a0122b5c7ebf3162f0b7af923ddfc28f57ddb6911bdcb62d28b0f900')
+
+_srcdir="opentelemetry-ebpf-profiler-${_commit}"
+
+prepare() {
+  cd "${_srcdir}/packaging/collector"
+  export GOPATH="${srcdir}/gopath"
+  go mod download -modcacherw
+}
+
+build() {
+  cd "${_srcdir}/packaging/collector"
+  export GOPATH="${srcdir}/gopath"
+  export CGO_CPPFLAGS="${CPPFLAGS}"
+  export CGO_CFLAGS="${CFLAGS}"
+  export CGO_CXXFLAGS="${CXXFLAGS}"
+  export CGO_LDFLAGS="${LDFLAGS}"
+  # riscv64 Go needs cgo and the external linker for PIE.
+  export CGO_ENABLED=1
+  export GOFLAGS='-buildmode=pie -trimpath -ldflags=-linkmode=external -mod=readonly -modcacherw'
+  export GOTOOLCHAIN=local
+  GORISCV64=rva20u64 go build -tags grpcnotrace,netgo,osusergo \
+    -o "${srcdir}/build/generic/otelcol-ebpf-profiler" .
+  GORISCV64=rva23u64 go build -tags grpcnotrace,netgo,osusergo \
+    -o "${srcdir}/build/rvv/otelcol-ebpf-profiler" .
+  # The Go modules linked into the binary, for their license files.
+  go list -tags grpcnotrace,netgo,osusergo -deps \
+    -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' . |
+    sort -u >"${srcdir}/build/modules.list"
+}
+
+check() {
+  cd "${_srcdir}"
+  local variants=(generic) isa
+  # Run the RVV build only where the CPU has the vector extension.
+  isa=$(sed -n 's/^isa[[:space:]]*: rv64\([a-z]*\).*/\1/p' /proc/cpuinfo | head -n 1)
+  [[ ${isa} == *v* ]] && variants+=(rvv)
+  for v in "${variants[@]}"; do
+    "${srcdir}/build/${v}/otelcol-ebpf-profiler" --version
+    "${srcdir}/build/${v}/otelcol-ebpf-profiler" validate \
+      --config packaging/files/config.yaml --feature-gates=+service.profilesSupport
+  done
+}
+
+# _package <variant> <package name>
+_package() {
+  local name=$2
+  cd "${_srcdir}"
+  install -Dm755 "${srcdir}/build/$1/otelcol-ebpf-profiler" "${pkgdir}/usr/bin/otelcol-ebpf-profiler"
+  install -Dm644 packaging/files/otelcol-ebpf-profiler.service \
+    "${pkgdir}/usr/lib/systemd/system/otelcol-ebpf-profiler.service"
+  install -Dm644 packaging/files/config.yaml "${pkgdir}/etc/otelcol-ebpf-profiler/config.yaml"
+  local licenses="${pkgdir}/usr/share/licenses/${name}"
+  install -Dm644 LICENSE "${licenses}/LICENSE"
+  install -Dm644 support/ebpf/LICENSE "${licenses}/LICENSE.eBPF-GPL-2.0"
+  # The tree's LICENSES directory, without hidden directories that came along.
+  tar -cf - --exclude='.*' LICENSES | tar -C "${licenses}" --no-same-owner -xf -
+  install -Dm644 packaging/README.md "${pkgdir}/usr/share/doc/${name}/README.md"
+  # Module license file names vary in case (LICENSE, License.md, license).
+  local path dir f
+  shopt -s nocaseglob
+  while read -r path dir; do
+    [[ ${path} == go.opentelemetry.io/ebpf-profiler ]] && continue
+    for f in "${dir}"/licen[cs]e* "${dir}"/copying* "${dir}"/notice*; do
+      [[ -f ${f} ]] || continue
+      install -Dm644 "${f}" "${licenses}/modules/${path}/${f##*/}"
+    done
+  done <"${srcdir}/build/modules.list"
+  shopt -u nocaseglob
+}
+
+package_otelcol-ebpf-profiler() {
+  conflicts=('otelcol-ebpf-profiler-rvv')
+  _package generic otelcol-ebpf-profiler
+}
+
+package_otelcol-ebpf-profiler-rvv() {
+  pkgdesc='OpenTelemetry Collector with the eBPF profiler for riscv64 with RVV 1.0 (GORISCV64=rva23u64)'
+  provides=("otelcol-ebpf-profiler=${pkgver}")
+  conflicts=('otelcol-ebpf-profiler')
+  _package rvv otelcol-ebpf-profiler-rvv
+}
