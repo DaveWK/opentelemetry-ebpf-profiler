@@ -1145,6 +1145,10 @@ copy_state_regs(UnwindState *state, struct pt_regs *regs, bool interrupted_kerne
   // So epc is a return address only if the instruction before it is ecall.
   // ecall has no compressed form: it is the 4 bytes before epc at any alignment.
   // If they cannot be read, epc is taken as the address of the instruction.
+  // A rare false positive remains: after execve or in the rt_sigreturn window,
+  // an epc at the entry of a function whose previous 4 bytes are a real ecall,
+  // for example of a system call which does not return as the exit at the end
+  // of musl's __clone, is still marked a return address.
   //
   // Note: We do not use `unwinder_mark_nonleaf_frame` here,
   // because the frame is a leaf frame from the perspective of the user stack,
