@@ -630,6 +630,14 @@ static inline EBPF_INLINE bool unwinder_unwind_frame_pointer(UnwindState *state)
   // Such a frame is the topmost one, and RA is still in the link register. It
   // is detected by the value in the RA slot: the caller's FP is a 16 byte
   // aligned stack address shortly above this frame, unlike a code address.
+  //
+  // The detection can misfire when FP is not the frame pointer of a complete
+  // frame record: in a prologue which sets FP before it saves RA, with a stale
+  // stack address in the RA slot, or in code which uses s0 as a general
+  // register. The link register is then taken as the return address and the
+  // slot value as the caller's FP, which gives at most a few wrong caller
+  // frames for that sample. Without the detection the slot value would be
+  // taken as the return address, and the trace would end with an invalid PC.
   if (!state->lr_invalid) {
     u64 caller_fp = regs[1];
     u64 distance  = caller_fp - state->fp;
