@@ -672,6 +672,18 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
   }
   state->pc = ra;
   state->sp = state->cfa;
+  if (info->flags & UNWIND_FLAG_INJECTED_CALL) {
+    // The Go signal handler pushes the link register before it makes the
+    // interrupted code call a function, and sets the link register to the PC
+    // of that code. This is the frame of that code as the signal found it.
+    // https://github.com/golang/go/blob/go1.26.0/src/runtime/signal_riscv64.go#L58-L94
+    if (bpf_probe_read_user(&state->lr, sizeof(state->lr), (void *)(state->cfa - 8))) {
+      goto err_native_pc_read;
+    }
+    state->return_address = false;
+    state->lr_invalid     = false;
+    goto frame_ok;
+  }
   unwinder_mark_nonleaf_frame(state);
 frame_ok:
   increment_metric(metricID_UnwindNativeFrames);

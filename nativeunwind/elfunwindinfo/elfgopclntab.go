@@ -824,15 +824,70 @@ func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
 func parseRiscv64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, _ strategy) error {
 	for ok := true; ok; ok = p.step() {
 		var info sdtypes.UnwindInfo
-		if p.val == 0 {
+		switch {
+		case p.val == 0:
 			// Return instruction, function prologue or leaf function body: unwind via LR.
 			info = sdtypes.UnwindInfoLR
-		} else {
+		case p.val < 0:
+			// Assembly code which removes more than its frame.
+			info = sdtypes.UnwindInfoInvalid
+		default:
 			info = riscv64FrameInfo(p.val)
 		}
 		bb.Deltas.Add(uint32(p.pcStart), info)
 	}
 
+	return nil
+}
+
+// parseRiscv64InjectedCall extracts the interval information of a function which the
+// signal handler of the Go runtime makes the interrupted code call on RISC-V. The
+// handler pushes the link register of that code first, and sets the link register to
+// its PC. So the frame of that code is 8 bytes above the frame of the function, which
+// holds the link register, and its PC is not a return address. The unwinder of Go
+// does the same for these functions.
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/signal_riscv64.go#L58-L94
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/traceback.go#L485-L512
+func parseRiscv64InjectedCall(bb *sdtypes.BasicBlock, p pcval) bool {
+	for ok := true; ok; ok = p.step() {
+		var info sdtypes.UnwindInfo
+		switch {
+		case p.val == 0:
+			info = sdtypes.UnwindInfoLR
+			info.Param = 8
+			info.Flags = support.UnwindFlagInjectedCall
+		case p.val < 0:
+			// The last instruction of runtime.asyncPreempt, which has removed its
+			// frame and the pushed link register, jumps to the interrupted code
+			// with a temporary register.
+			info = sdtypes.UnwindInfoInvalid
+		default:
+			info = riscv64FrameInfo(p.val + 8)
+			info.Flags = support.UnwindFlagInjectedCall
+		}
+		bb.Deltas.Add(uint32(p.pcStart), info)
+	}
+	return true
+}
+
+// riscv64FuncParser extracts the interval information of a function of the Go runtime
+// which the pcsp table does not describe on RISC-V. It reports false for a function
+// which is to be parsed as Go code.
+type riscv64FuncParser func(bb *sdtypes.BasicBlock, p pcval) bool
+
+// getRiscv64FuncParser returns the parser for the function, or nil if it needs none.
+func getRiscv64FuncParser(funcName string) riscv64FuncParser {
+	if funcs, ok := riscv64SwitchFuncs[funcName]; ok {
+		return func(bb *sdtypes.BasicBlock, p pcval) bool {
+			return parseRiscv64SwitchFunc(bb, p, funcs)
+		}
+	}
+	switch funcName {
+	case "runtime.asyncPreempt", "runtime.sigpanic", "runtime.debugCallV2":
+		// Go has no debugCallV2 for riscv64 as of Go 1.27. Its unwinder treats it
+		// as the other two on all architectures with a link register.
+		return parseRiscv64InjectedCall
+	}
 	return nil
 }
 
@@ -982,17 +1037,17 @@ func resolveCUStrategies(r libpf.ViewAtReader, g *Gopclntab,
 }
 
 func resolveFunctionUnwindInfo(r libpf.ViewAtReader, g *Gopclntab, arch elf.Machine, useFP bool) (
-	map[int32]*sdtypes.UnwindInfo, map[int32][]riscv64SwitchFunc, error) {
+	map[int32]*sdtypes.UnwindInfo, map[int32]riscv64FuncParser, error) {
 	rdr := pfbufio.Reader{}
 	defer rdr.Release()
 
 	functionInfo := make(map[int32]*sdtypes.UnwindInfo)
-	switchFuncs := make(map[int32][]riscv64SwitchFunc)
+	funcParsers := make(map[int32]riscv64FuncParser)
 	rdr.InitFromView(r, g.headerOffset+int64(g.funcnameOffset), int64(g.cuOffset-g.funcnameOffset))
 	err := rdr.WalkAllStrings(func(offs int64, funcName string) error {
 		if arch == elf.EM_RISCV {
-			if funcs, ok := riscv64SwitchFuncs[funcName]; ok {
-				switchFuncs[int32(offs)] = funcs
+			if parser := getRiscv64FuncParser(funcName); parser != nil {
+				funcParsers[int32(offs)] = parser
 				return nil
 			}
 		}
@@ -1001,7 +1056,7 @@ func resolveFunctionUnwindInfo(r libpf.ViewAtReader, g *Gopclntab, arch elf.Mach
 		}
 		return nil
 	})
-	return functionInfo, switchFuncs, err
+	return functionInfo, funcParsers, err
 }
 
 // Parse Golang .gopclntab spdelta tables and try to produce minified intervals
@@ -1067,7 +1122,7 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		return fmt.Errorf("unsupported ELF architecture (%x)", arch)
 	}
 
-	funcUnwindInfo, switchFuncs, err := resolveFunctionUnwindInfo(ee.file.Underlying(), g, arch, useFP)
+	funcUnwindInfo, funcParsers, err := resolveFunctionUnwindInfo(ee.file.Underlying(), g, arch, useFP)
 	if err != nil {
 		return fmt.Errorf("funcnametab: %v", err)
 	}
@@ -1132,8 +1187,7 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		if err != nil {
 			return fmt.Errorf("func %d pcspOff: %w", i, err)
 		}
-		if funcs, ok := switchFuncs[int32(fun.nameOff)]; ok &&
-			parseRiscv64SwitchFunc(&bb, p, funcs) {
+		if parser, ok := funcParsers[int32(fun.nameOff)]; ok && parser(&bb, p) {
 			ee.intervals.Add(bb)
 			continue
 		}

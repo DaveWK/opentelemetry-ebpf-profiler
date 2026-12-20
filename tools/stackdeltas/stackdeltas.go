@@ -100,6 +100,9 @@ func dumpDelta(addr uint64, info sdtypes.UnwindInfo, first, merged bool) {
 	if info.Flags&support.UnwindFlagLeafOnly != 0 {
 		comment += " leaf-only"
 	}
+	if info.Flags&support.UnwindFlagInjectedCall != 0 {
+		comment += " injected-call"
+	}
 	if merged {
 		comment += " merged"
 	}

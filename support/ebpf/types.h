@@ -1018,6 +1018,10 @@ typedef struct UnwindInfo {
 #define UNWIND_FLAG_LEAF_ONLY (1 << 2)
 // Flag to indicate that the resolve CFA value should be dereferenced
 #define UNWIND_FLAG_DEREF_CFA (1 << 3)
+// Flag to indicate a function which a signal handler made the interrupted code
+// call (riscv64): RA is the PC of the interrupted code and not a return address,
+// and its link register is in the slot below the CFA
+#define UNWIND_FLAG_INJECTED_CALL (1 << 4)
 
 // If flags has UNWIND_FLAG_DEREF_CFA set, the lowest bits of 'param' are used
 // as second adder as post-deref operation. This contains the mask for that.

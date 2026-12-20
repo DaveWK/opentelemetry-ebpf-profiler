@@ -303,6 +303,51 @@ func TestRiscv64SwitchFunc(t *testing.T) {
 	}
 }
 
+// TestRiscv64InjectedCall verifies the stack deltas of a function which the
+// signal handler of the Go runtime makes the interrupted code call, with the
+// pcsp table of runtime.asyncPreempt: its frame of 464 bytes is removed
+// together with the link register which the signal handler pushed.
+func TestRiscv64InjectedCall(t *testing.T) {
+	data := encodePcvalTable([]int32{0, 464, -8}, []uint32{3, 120, 2})
+
+	p, ok := newPcval(data, 0, 2)
+	require.True(t, ok)
+	bb := sdtypes.BasicBlock{}
+	require.True(t, parseRiscv64InjectedCall(&bb, p))
+	assert.Equal(t, sdtypes.StackDeltaArray{
+		{Offset: 0, Info: sdtypes.UnwindInfo{
+			Flags:      support.UnwindFlagInjectedCall,
+			BaseReg:    support.UnwindRegSp,
+			Param:      8,
+			AuxBaseReg: support.UnwindRegLr,
+		}},
+		{Offset: 6, Info: sdtypes.UnwindInfo{
+			Flags:      support.UnwindFlagInjectedCall,
+			BaseReg:    support.UnwindRegSp,
+			Param:      472,
+			AuxBaseReg: support.UnwindRegSp,
+		}},
+		{Offset: 246, Info: sdtypes.UnwindInfoInvalid},
+	}, bb.Deltas)
+
+	for _, name := range []string{"runtime.asyncPreempt", "runtime.sigpanic",
+		"runtime.debugCallV2"} {
+		assert.NotNil(t, getRiscv64FuncParser(name), name)
+	}
+	assert.Nil(t, getRiscv64FuncParser("runtime.asyncPreempt2"))
+
+	// Other code with a negative value has no valid stack delta there.
+	p, ok = newPcval(data, 0, 2)
+	require.True(t, ok)
+	bb = sdtypes.BasicBlock{}
+	require.NoError(t, parseRiscv64pclntabFunc(&bb, p, strategyDeltasWithFrame))
+	assert.Equal(t, sdtypes.StackDeltaArray{
+		{Offset: 0, Info: sdtypes.UnwindInfoLR},
+		{Offset: 6, Info: riscv64FrameInfo(464)},
+		{Offset: 246, Info: sdtypes.UnwindInfoInvalid},
+	}, bb.Deltas)
+}
+
 // TestParseGoPclntabRiscv64 verifies the stack deltas of a riscv64 Go binary,
 // which has no frame pointers.
 func TestParseGoPclntabRiscv64(t *testing.T) {
@@ -428,6 +473,27 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 	for name := range switchFuncs {
 		assert.Equal(t, 1, found[name], name)
 	}
+
+	// The functions which the signal handler makes the interrupted code call:
+	// its frame is 8 bytes above theirs.
+	for _, name := range []string{"runtime.asyncPreempt", "runtime.sigpanic"} {
+		infos := deltas(name)
+		require.GreaterOrEqual(t, len(infos), 2, name)
+		assert.Equal(t, uint8(support.UnwindFlagInjectedCall), infos[0].Flags, name)
+		assert.Equal(t, int32(8), infos[0].Param, name)
+		assert.Equal(t, uint8(support.UnwindRegLr), infos[0].AuxBaseReg, name)
+		assert.Equal(t, uint8(support.UnwindFlagInjectedCall), infos[1].Flags, name)
+		assert.Greater(t, infos[1].Param, int32(8), name)
+		assert.Zero(t, infos[1].Param%8, name)
+		assert.Equal(t, uint8(support.UnwindRegSp), infos[1].AuxBaseReg, name)
+		for _, info := range infos {
+			if info != sdtypes.UnwindInfoInvalid {
+				assert.Equal(t, uint8(support.UnwindFlagInjectedCall), info.Flags, name)
+			}
+		}
+	}
+	asyncPreempt := deltas("runtime.asyncPreempt")
+	assert.Equal(t, sdtypes.UnwindInfoInvalid, asyncPreempt[len(asyncPreempt)-1])
 
 	// time.now is Go code.
 	now := deltas("time.now")
