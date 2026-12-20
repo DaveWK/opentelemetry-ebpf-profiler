@@ -10,8 +10,9 @@
 //
 // User memory is a set of mock regions laid out as the Go 1.27 runtime lays out g and
 // m on riscv64. The program counters are those of the runtime functions in a Go 1.27
-// program, which only name the instruction a case is at: the code of the Go runtime
-// is not read.
+// program, which mostly only name the instruction a case is at. Of the code of the Go
+// runtime only the start of runtime.asmcgocall is mapped: the unwinder reads the
+// instruction there.
 
 #define TESTING_COREDUMP
 #include "types.h"
@@ -189,6 +190,32 @@ enum {
 #define GS_LO  0x600000UL // the stack of gsignal
 #define GS_HI  0x608000UL
 
+#define ASMCGOCALL 0x6ff18UL // runtime.asmcgocall
+
+// The code of runtime.asmcgocall of Go 1.27 up to the push of its two words, in
+// halfwords.
+static const u16 asmcgocall_code[] = {
+  0x3c23, 0xfe11, // sd ra, -8(sp)
+  0x1161,         // addi sp, sp, -8
+  0xe006,         // sd ra, 0(sp): the part with the frame starts here
+  0x65c2,         // ld a1, 16(sp)
+  0x6562,         // ld a0, 24(sp)
+  0x840a,         // mv s0, sp
+  0x84ee,         // mv s1, s11
+  0x8963, 0x040d, // beqz s11, ASMCGOCALL + 0x62
+  0xb303, 0x030d, // ld t1, 48(s11)
+  0x3383, 0x0483, // ld t2, 72(t1)
+  0x8d63, 0x01b3, // beq t2, s11, ASMCGOCALL + 0x36
+  0x3383, 0x0003, // ld t2, 0(t1)
+  0x8963, 0x01b3, // beq t2, s11, ASMCGOCALL + 0x36
+  0xf0ef, 0xc99f, // jal gosave_systemstack_switch
+  0x8d9e,         // mv s11, t2
+  0x20ef, 0x2920, // jal runtime.save_g
+  0xb103, 0x038d, // ld sp, 56(s11)
+  0x717d,         // addi sp, sp, -16: the last instruction of the part
+  0xe026,         // sd s1, 0(sp)
+};
+
 static PerCPURecord record;
 static struct cgo_ctx cgoctx;
 
@@ -203,6 +230,8 @@ static void setup(void)
   region(STK_LO, STK_HI - STK_LO);
   region(G0_LO, G0_HI - G0_LO);
   region(GS_LO, GS_HI - GS_LO);
+  region(ASMCGOCALL, sizeof(asmcgocall_code));
+  poke_bytes(ASMCGOCALL, asmcgocall_code, sizeof(asmcgocall_code));
   poke(M + M_G0, G0);
   poke(M + M_GSIGNAL, GS);
   poke(M + M_CURG, GC);
@@ -638,7 +667,12 @@ static void test_systemstack_frame(void)
   poke(FRAME_SP, CGO_RA);
   poke(GC + G_SCHED_SP, FRAME_SP);
   poke(GC + G_SCHED_PC, 0x6fc00);
-  st = leaf(0x6ff4e, G0_SP, 0, G0);
+  // At the last instruction of the part, after the switch: g0.sched.sp holds a
+  // return address into runtime.mstart, and s0 is the frame. With the Go offsets
+  // the frame is found by g.sched, and s11 is the goroutine.
+  poke(G0_SP, 0xbad000);
+  st    = leaf(0x6ff4e, G0_SP, 0, G0);
+  st.fp = FRAME_SP;
   RUN_SWITCH(
     "asmcgocall at the g0 sp", UNWIND_COMMAND_GO_CGOFRAME, st, 1, CGO_RA, FRAME_SP + 8, GC);
   st = leaf(0x6ff40, FRAME_SP, 0, GC);
@@ -660,7 +694,8 @@ static void test_systemstack_frame(void)
   poke(ssp, CGO_RA);
   st = leaf(0x6fdb0, ssp, 0, GS);
   RUN_SWITCH("systemstack on gsignal", UNWIND_COMMAND_GO_SYSTEMSTACK, st, 1, CGO_RA, ssp + 8, GS);
-  st = leaf(0x6ff4e, ssp, 0, GS);
+  st    = leaf(0x6ff4e, ssp, 0, GS);
+  st.fp = ssp;
   RUN_SWITCH(
     "asmcgocall at the g0 label on gsignal",
     UNWIND_COMMAND_GO_CGOFRAME,
@@ -740,6 +775,45 @@ static void test_no_offsets(void)
     CGO_RA,
     FRAME_SP + 8,
     GC);
+
+  // At the last instruction of the part, after the switch, the stack pointer is
+  // g0.sched.sp, where a return address into runtime.mstart is. s0 is the frame.
+  poke(G0_SP, 0xbad000);
+  st    = leaf(0x6ff4e, G0_SP, 0, G0);
+  st.fp = FRAME_SP;
+  RUN_SWITCH(
+    "asmcgocall at the last instruction, switched, without Go offsets",
+    UNWIND_COMMAND_GO_CGOFRAME,
+    st,
+    1,
+    CGO_RA,
+    FRAME_SP + 8,
+    G0);
+  // Before mv s0, sp, s0 is the frame pointer of the caller: the frame is at sp.
+  poke(FRAME_SP + 0x100, 0xbad100);
+  st    = leaf(0x6ff20, FRAME_SP, 0, GC);
+  st.fp = FRAME_SP + 0x100;
+  RUN_SWITCH(
+    "asmcgocall before s0 is set without Go offsets",
+    UNWIND_COMMAND_GO_CGOFRAME,
+    st,
+    1,
+    CGO_RA,
+    FRAME_SP + 8,
+    GC);
+  // Go 1.25 and before encode the push in 4 bytes.
+  const u32 addi_sp = 0xff010113; // addi sp, sp, -16
+  poke_bytes(0x6ff4e, &addi_sp, sizeof(addi_sp));
+  st    = leaf(0x6ff4e, G0_SP, 0, G0);
+  st.fp = FRAME_SP;
+  RUN_SWITCH(
+    "asmcgocall at the last instruction of 4 bytes, switched, without Go offsets",
+    UNWIND_COMMAND_GO_CGOFRAME,
+    st,
+    1,
+    CGO_RA,
+    FRAME_SP + 8,
+    G0);
 
   // The switch of systemstack cannot be seen: the frame is not at the stack pointer.
   poke(G0_SP, 0xbad000);

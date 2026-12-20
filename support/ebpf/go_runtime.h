@@ -413,6 +413,35 @@ static inline EBPF_INLINE ErrorCode go_unwind_systemstack_frame(UnwindState *sta
   return ERR_OK;
 }
 
+// The encodings of addi sp, sp, -16: compressed (c.addi16sp) and of 4 bytes.
+  #define INSN_C_ADDI_SP_M16 0x717d
+  #define INSN_ADDI_SP_M16   0xff010113
+
+// go_asmcgocall_frame_sp returns the address of the frame of runtime.asmcgocall in
+// the part which has it, for UNWIND_COMMAND_GO_CGOFRAME without the Go runtime
+// offsets. The frame is at the stack pointer, except at the last instruction of the
+// part, which pushes the two words with addi sp, sp, -16: after a switch the stack
+// pointer is g0.sched.sp there, and the word at it is a return address into
+// runtime.mstart or runtime.cgocallback. From its fourth instruction, mv s0, sp, to
+// the push, s0 is the stack pointer of the frame on every path: switched, on g0, on
+// gsignal and without a g. gosave_systemstack_switch and save_g, which it calls in
+// between, do not change s0. So the frame is taken at s0 at the push, if s0 is known:
+// in the leaf frame and after a signal frame, where the link register is valid too.
+// The push is the only instruction of the part with its encoding, which is
+// compressed since Go 1.26 and of 4 bytes before. The code is read at the PC; if it
+// cannot be, the frame is taken at the stack pointer.
+static inline EBPF_INLINE u64 go_asmcgocall_frame_sp(const UnwindState *state)
+{
+  u32 insn = 0;
+  if (state->lr_invalid || bpf_probe_read_user(&insn, sizeof(insn), (void *)state->pc)) {
+    return state->sp;
+  }
+  if ((u16)insn == INSN_C_ADDI_SP_M16 || insn == INSN_ADDI_SP_M16) {
+    return state->fp;
+  }
+  return state->sp;
+}
+
 // go_load_g_ctx reads the context of the g in s11 into ctx, as
 // go_runtime_load_ctx, and checks that the g is one of its m: m.g0, m.curg or
 // m.gsignal. The Go runtime keeps no other g in s11 in the code unwound here.
@@ -473,10 +502,8 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
   if (command == UNWIND_COMMAND_GO_CGOFRAME) {
     if (!state->s11 || err != ERR_OK) {
       // asmcgocall on a thread without a g, or in a process whose Go runtime
-      // offsets are not known. Without them the switch cannot be seen: the
-      // frame is taken at the stack pointer, which is wrong only at the last
-      // instruction of this part after a switch.
-      return go_unwind_systemstack_frame(state, state->sp);
+      // offsets are not known. Without them the switch cannot be seen.
+      return go_unwind_systemstack_frame(state, go_asmcgocall_frame_sp(state));
     }
     command = UNWIND_COMMAND_GO_SYSTEMSTACK;
   }
