@@ -719,26 +719,44 @@ unwind_failure:
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/sys_linux_riscv64.s#L274-L348
 //
 // UNWIND_COMMAND_GO_VDSOSETUP is for the code before the push of 24 bytes for
-// the call of the vDSO: the frame is at the stack pointer while that is in the
-// stack of g, and else at s2. UNWIND_COMMAND_GO_VDSOCALL is for the rest: the
-// frame is at s2.
+// the call of the vDSO. The frame is at s2 once they loaded the g0 stack
+// pointer, which they do only if g is m.curg: then the stack pointer is
+// g0.sched.sp. Before, and if g is another g of its m, the frame is at the
+// stack pointer, also where that is out of the bounds g.stack has for g0, and
+// s2 may be stale.
+// UNWIND_COMMAND_GO_VDSOCALL is for the rest: the frame is at s2.
 //
 // s2 is not restored when the frames of the vDSO are unwound. It is used only
-// if it is an address in the stack of g. With the Go runtime offsets of the
-// process g must also be a g of its m. g.stack needs no offset: it is the first
-// field of g.
+// if it is an address in the stack of g, which must be a g of its m.
+//
+// Without the Go runtime offsets of the process g is not checked against its
+// m, and the load of the g0 stack pointer cannot be seen. g.stack needs no
+// offset: it is the first field of g. The frame of the setup is then taken at
+// the stack pointer only if that is in the stack of g.
 static inline EBPF_INLINE ErrorCode
 go_unwind_vdsocall(PerCPURecord *record, UnwindState *state, u32 command)
 {
   GoRuntimeOffsets *offs = &record->goOffsets;
+  const bool have_offs   = go_validate_runtime_offsets(offs) == ERR_OK;
+  bool at_s2             = command != UNWIND_COMMAND_GO_VDSOSETUP;
   u64 g                  = state->s11;
-  if (go_validate_runtime_offsets(offs) == ERR_OK) {
+  if (have_offs) {
     GoRuntimeCtx ctx = {};
     ErrorCode err    = go_load_g_ctx(offs, state, (u8 *)record->goUnwindScratch.buf, &ctx);
     if (err != ERR_OK) {
       return err;
     }
     g = ctx.g;
+    if (!at_s2 && ctx.g == ctx.m_curg) {
+      u64 g0_sp = 0;
+      if (
+        !ctx.m_g0 ||
+        bpf_probe_read_user(&g0_sp, sizeof(g0_sp), (void *)(ctx.m_g0 + offs->sched_sp_off))) {
+        DEBUG_PRINT("vdsocall: failed to read g0.sched.sp");
+        return ERR_GO_RUNTIME_LOAD_FAILURE;
+      }
+      at_s2 = state->sp == g0_sp;
+    }
   }
 
   // g.stack is the first field of g: its lo and hi.
@@ -749,12 +767,15 @@ go_unwind_vdsocall(PerCPURecord *record, UnwindState *state, u32 command)
   }
 
   u64 pc, sp = state->sp;
-  if (command != UNWIND_COMMAND_GO_VDSOSETUP || sp < stack[0] || sp >= stack[1]) {
+  if (at_s2) {
     sp = state->s2;
     if (sp < stack[0] || sp >= stack[1] || (sp & 7)) {
       DEBUG_PRINT("vdsocall: s2 is not in the stack of g");
       return ERR_GO_RUNTIME_LOAD_FAILURE;
     }
+  } else if (!have_offs && (sp < stack[0] || sp >= stack[1])) {
+    DEBUG_PRINT("vdsocall: the stack pointer is not in the stack of g");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
   }
   if (bpf_probe_read_user(&pc, sizeof(pc), (void *)sp) || !pc) {
     DEBUG_PRINT("vdsocall: failed to read the return address");

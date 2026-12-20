@@ -558,6 +558,39 @@ static void test_vdsocall(void)
   st.s2 = G0_SP + 0x100;
   RUN_VDSO("vdso setup, s2 out of the stack", UNWIND_COMMAND_GO_VDSOSETUP, st, 0, 0, 0, 0);
 
+  // On g0 with a stack pointer above g0.stack, as on a thread which the runtime did
+  // not create, before s2 is set: s2 is stale and in the stack of g0.
+  setup();
+  region(G0_HI, 0x1000);
+  u64 out_sp = G0_HI + 0x100;
+  poke(out_sp, VDSO_RA);
+  poke(G0_LO + 0x800, 0xbad100);
+  st    = leaf(0x71f48, out_sp, 0, G0);
+  st.s2 = G0_LO + 0x800;
+  RUN_VDSO(
+    "vdso setup on g0 out of g.stack, stale s2",
+    UNWIND_COMMAND_GO_VDSOSETUP,
+    st,
+    1,
+    VDSO_RA,
+    out_sp + 48,
+    G0);
+
+  // On the goroutine before s2 is set: s2 is stale and in the stack of g.
+  setup();
+  poke(VDSO_FSP, VDSO_RA);
+  poke(VDSO_FSP + 0x100, 0xbad200);
+  st    = leaf(0x71f52, VDSO_FSP, 0, GC);
+  st.s2 = VDSO_FSP + 0x100;
+  RUN_VDSO(
+    "vdso setup before s2 is set, stale s2",
+    UNWIND_COMMAND_GO_VDSOSETUP,
+    st,
+    1,
+    VDSO_RA,
+    VDSO_FSP + 48,
+    GC);
+
   // On gsignal nothing switches.
   setup();
   u64 ssp = GS_LO + 0x1000;
@@ -660,6 +693,25 @@ static void test_no_offsets(void)
   st    = leaf(0x71f90, G0_SP - 24, 0, 0);
   st.s2 = VDSO_FSP;
   RUN_VDSO("vdsocall without Go offsets, s11 zero", UNWIND_COMMAND_GO_VDSOCALL, st, 0, 0, 0, 0);
+  // The load of the g0 stack pointer cannot be seen, and s2 may be stale: the
+  // frame is not found if the stack pointer is not in the stack of g.
+  st    = leaf(0x71f84, G0_SP, 0, GC);
+  st.s2 = VDSO_FSP;
+  RUN_VDSO(
+    "vdso setup at the g0 sp without Go offsets", UNWIND_COMMAND_GO_VDSOSETUP, st, 0, 0, 0, 0);
+  region(G0_HI, 0x1000);
+  poke(G0_HI + 0x100, VDSO_RA);
+  poke(G0_LO + 0x800, 0xbad100);
+  st    = leaf(0x71f48, G0_HI + 0x100, 0, G0);
+  st.s2 = G0_LO + 0x800;
+  RUN_VDSO(
+    "vdso setup on g0 out of g.stack without Go offsets, stale s2",
+    UNWIND_COMMAND_GO_VDSOSETUP,
+    st,
+    0,
+    0,
+    0,
+    0);
 
   poke(FRAME_SP, CGO_RA);
   st = leaf(0x6ff40, FRAME_SP, 0, GC);
