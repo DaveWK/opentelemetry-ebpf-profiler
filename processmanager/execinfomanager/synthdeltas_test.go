@@ -4,6 +4,8 @@
 package execinfomanager // import "go.opentelemetry.io/ebpf-profiler/processmanager/execinfomanager"
 
 import (
+	"encoding/binary"
+	"math/rand/v2"
 	"os"
 	"testing"
 
@@ -282,4 +284,137 @@ func TestPLTRiscv64(t *testing.T) {
 	require.Equal(t, uint64(0x2d0), intervals.Blocks[1].Start)
 	require.Len(t, intervals.Blocks[1].Deltas, 5)
 	require.Equal(t, uint32(6), intervals.NumDeltas)
+}
+
+// TestVDSORiscv64Wrap verifies that a jump to the last instruction address of
+// the address space ends the code path. See testdata/vdso-edge-riscv64.S.
+func TestVDSORiscv64Wrap(t *testing.T) {
+	intervals := extractAndSynthesize(t, "vdso-edge.riscv64")
+
+	wrap := intervals.Find(0x1000)
+	require.NotNil(t, wrap)
+	require.Equal(t, sdtypes.BasicBlock{
+		Start: 0x1000,
+		End:   0x1004,
+		Deltas: sdtypes.StackDeltaArray{
+			{Offset: 0, Info: sdtypes.UnwindInfoLR},
+		},
+	}, *wrap)
+}
+
+// riscvRandomInst returns the encoding of a random RISC-V instruction. The
+// instructions which the stack delta synthesis follows and tracks are
+// generated more often than others, and so are the register operands and the
+// immediates with a meaning for it.
+func riscvRandomInst(rnd *rand.Rand) []byte {
+	// zero, ra, sp, t0, s0 and a0
+	regs := []uint32{0, 1, 2, 5, 8, 10}
+	reg := func() uint32 { return regs[rnd.IntN(len(regs))] }
+	imm := func(bits int) uint32 {
+		switch rnd.IntN(4) {
+		case 0:
+			// the most negative value
+			return 1 << (bits - 1)
+		case 1:
+			// the most positive value
+			return 1<<(bits-1) - 1
+		case 2:
+			// a small multiple of 8, negative or positive
+			return uint32(rnd.IntN(33)-16) * 8 & (1<<bits - 1)
+		default:
+			return rnd.Uint32() & (1<<bits - 1)
+		}
+	}
+	// The immediate of the branches and of 'jal' is in multiples of two.
+	immB := func() uint32 {
+		v := imm(12)
+		return v>>11<<31 | v>>4&0x3f<<25 | v&0xf<<8 | v>>10&1<<7
+	}
+	immJ := func() uint32 {
+		v := imm(20)
+		return v>>19<<31 | v&0x3ff<<21 | v>>10&1<<20 | v>>11&0xff<<12
+	}
+
+	var inst uint32
+	switch rnd.IntN(16) {
+	case 0: // jal
+		inst = immJ() | reg()<<7 | 0x6f
+	case 1: // jalr
+		inst = imm(12)<<20 | reg()<<15 | reg()<<7 | 0x67
+	case 2: // beq, bne
+		inst = immB() | reg()<<20 | reg()<<15 | uint32(rnd.IntN(2))<<12 | 0x63
+	case 3, 4: // addi
+		inst = imm(12)<<20 | reg()<<15 | reg()<<7 | 0x13
+	case 5, 6: // sd
+		v := imm(12)
+		inst = v>>5<<25 | reg()<<20 | reg()<<15 | 3<<12 | v&0x1f<<7 | 0x23
+	case 7, 8: // ld
+		inst = imm(12)<<20 | reg()<<15 | 3<<12 | reg()<<7 | 0x03
+	case 9: // auipc
+		inst = imm(20)<<12 | reg()<<7 | 0x17
+	case 10: // add
+		inst = reg()<<20 | reg()<<15 | reg()<<7 | 0x33
+	case 11: // ebreak, unimp
+		inst = []uint32{0x00100073, 0xc0001073}[rnd.IntN(2)]
+	case 12: // c.ret, c.nop, c.ebreak, c.unimp
+		v := []uint16{0x8082, 0x0001, 0x9002, 0x0000}[rnd.IntN(4)]
+		return binary.LittleEndian.AppendUint16(nil, v)
+	case 13: // any compressed instruction
+		v := uint16(rnd.Uint32())
+		if v&3 == 3 {
+			v &^= 1
+		}
+		return binary.LittleEndian.AppendUint16(nil, v)
+	default: // any other instruction
+		inst = rnd.Uint32() | 3
+	}
+	return binary.LittleEndian.AppendUint32(nil, inst)
+}
+
+// TestSynthesizeRiscvDeltasRandom follows random code images made of the
+// instructions which matter for the stack delta synthesis. The code has no
+// meaning: the synthesis has to end, and to stay inside the image.
+func TestSynthesizeRiscvDeltasRandom(t *testing.T) {
+	// The seed is fixed to make a failure reproducible.
+	rnd := rand.New(rand.NewPCG(0x5eed, 64))
+
+	for range 2000 {
+		size := 2 + rnd.IntN(511)
+		code := make([]byte, 0, size+4)
+		for len(code) < size {
+			code = append(code, riscvRandomInst(rnd)...)
+		}
+		// The image can end in the middle of an instruction.
+		code = code[:size]
+
+		// The image is also placed at both ends of the address space.
+		base := []uint64{
+			0, 2, 0x1000, 1 << 63,
+			-uint64(size), -uint64(size) - 2, -uint64(size) - 0x1000,
+		}[rnd.IntN(7)]
+		entries := make([]uint64, 1+rnd.IntN(8))
+		for i := range entries {
+			// Some of the entries are odd, or outside of the image.
+			entries[i] = base + uint64(rnd.IntN(size+8)) - 4
+		}
+		covered := base + uint64(rnd.IntN(size))
+
+		insts := synthesizeRiscvDeltas(base, code, entries, func(pc uint64) bool {
+			return pc >= covered && pc < covered+8
+		})
+		if base+uint64(size) < base {
+			require.Nil(t, insts)
+			continue
+		}
+		require.Len(t, insts, size/2)
+		for i := range insts {
+			switch insts[i].size {
+			case 0:
+			case 2, 4:
+				require.LessOrEqual(t, i*2+int(insts[i].size), size)
+			default:
+				require.Failf(t, "invalid instruction", "size %d", insts[i].size)
+			}
+		}
+	}
 }

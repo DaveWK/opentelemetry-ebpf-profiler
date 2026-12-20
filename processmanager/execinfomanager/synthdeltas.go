@@ -152,7 +152,7 @@ func createVDSOSyntheticRecordArm64(ef *pfelf.File) *sdtypes.IntervalData {
 }
 
 // riscvFrame is the state of the stack frame before an instruction of a
-// RISC-V function is executed. It is tracked by addVDSOSyntheticRecordRiscv64.
+// RISC-V function is executed. It is tracked by synthesizeRiscvDeltas.
 type riscvFrame struct {
 	// spValid is true if the CFA is sp + spOff.
 	spValid bool
@@ -286,11 +286,16 @@ func riscvVDSOText(ef *pfelf.File) (uint64, []byte) {
 	return 0, nil
 }
 
-// addVDSOSyntheticRecordRiscv64 adds generated stack-delta records for the code of
-// the RISC-V vDSO which has no FDE. The RISC-V kernel vDSO has `.eh_frame` entries
-// only for its assembly functions, including the signal return trampoline. The C
-// functions (e.g. clock_gettime) have none. The stack deltas are synthesized here
-// by following the code from each dynamic function symbol:
+// riscvInst is the stack delta synthesized for one RISC-V instruction.
+type riscvInst struct {
+	info sdtypes.UnwindInfo
+	// size is the instruction length in bytes, or zero if not visited.
+	size uint8
+}
+
+// synthesizeRiscvDeltas follows the RISC-V code, which is loaded at the address
+// base, from the entries of its functions. It returns the stack delta of each
+// instruction reached, indexed by the instruction offset divided by two:
 //   - the stack pointer adjustments, and the stores and loads of ra and s0 in the
 //     prologues and epilogues are tracked to get the frame state of each instruction
 //   - the conditional branches and jumps are followed with the frame state of the
@@ -298,46 +303,28 @@ func riscvVDSOText(ef *pfelf.File) (uint64, []byte) {
 //   - the functions called are followed as well: the internal functions
 //     have no symbols
 //
-// Code which is not reachable this way gets no stack deltas.
-func addVDSOSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalData) {
+// Code for which covered returns true is not followed. Code which is not
+// reachable from the entries gets no stack deltas.
+func synthesizeRiscvDeltas(base uint64, code []byte, entries []uint64,
+	covered func(pc uint64) bool,
+) []riscvInst {
 	type location struct {
 		addr  uint64
 		frame riscvFrame
 	}
-	type instruction struct {
-		info sdtypes.UnwindInfo
-		// size is the instruction length in bytes, or zero if not visited.
-		size uint8
-	}
 
-	base, code := riscvVDSOText(ef)
-	if len(code) == 0 {
-		return
-	}
 	end := base + uint64(len(code))
+	if end < base {
+		return nil
+	}
 	// RISC-V instructions are aligned to two bytes.
-	insts := make([]instruction, len(code)/2)
+	insts := make([]riscvInst, len(code)/2)
 	entryFrame := riscvFrame{spValid: true}
 
-	// Start from the exported functions.
-	var queue []location
-	_ = ef.VisitDynamicSymbols(func(sym libpf.Symbol) bool {
-		addr := uint64(sym.Address)
-		if elf.ST_TYPE(sym.Info) != elf.STT_FUNC || addr < base || addr >= end {
-			return true
-		}
-		if sym.Name == "__vdso_rt_sigreturn" && intervals.Find(addr) == nil {
-			// The signal return trampoline has always had an FDE with the
-			// signal frame augmentation, but make sure that it is known.
-			bb := sdtypes.BasicBlock{Start: addr, End: addr + sym.Size}
-			bb.Deltas.Add(0, sdtypes.UnwindInfoSignal)
-			intervals.Add(bb)
-			intervals.Sort()
-			return true
-		}
+	queue := make([]location, 0, len(entries))
+	for _, addr := range entries {
 		queue = append(queue, location{addr: addr, frame: entryFrame})
-		return true
-	})
+	}
 
 	for len(queue) > 0 {
 		pc, frame := queue[0].addr, queue[0].frame
@@ -347,9 +334,10 @@ func addVDSOSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalDa
 		// pair, which is a call or jump to a PC relative address.
 		auipcReg, auipcVal := ra.X0, uint64(0)
 	path:
-		for pc >= base && pc+2 <= end && pc&1 == 0 {
+		// A jump can target any address: the comparisons must not overflow.
+		for pc >= base && pc < end && end-pc >= 2 && pc&1 == 0 {
 			inst := &insts[(pc-base)/2]
-			if inst.size != 0 || intervals.Find(pc) != nil {
+			if inst.size != 0 || covered(pc) {
 				// Already visited, or covered by .eh_frame.
 				break
 			}
@@ -408,6 +396,44 @@ func addVDSOSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalDa
 			pc += uint64(decoded.Len)
 		}
 	}
+	return insts
+}
+
+// addVDSOSyntheticRecordRiscv64 adds generated stack-delta records for the code of
+// the RISC-V vDSO which has no FDE. The RISC-V kernel vDSO has `.eh_frame` entries
+// only for its assembly functions, including the signal return trampoline. The C
+// functions (e.g. clock_gettime) have none. The stack deltas are synthesized here
+// by following the code from each dynamic function symbol.
+func addVDSOSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalData) {
+	base, code := riscvVDSOText(ef)
+	end := base + uint64(len(code))
+	if len(code) == 0 || end < base {
+		return
+	}
+
+	// Start from the exported functions.
+	var entries []uint64
+	_ = ef.VisitDynamicSymbols(func(sym libpf.Symbol) bool {
+		addr := uint64(sym.Address)
+		if elf.ST_TYPE(sym.Info) != elf.STT_FUNC || addr < base || addr >= end {
+			return true
+		}
+		if sym.Name == "__vdso_rt_sigreturn" && intervals.Find(addr) == nil {
+			// The signal return trampoline has always had an FDE with the
+			// signal frame augmentation, but make sure that it is known.
+			bb := sdtypes.BasicBlock{Start: addr, End: addr + sym.Size}
+			bb.Deltas.Add(0, sdtypes.UnwindInfoSignal)
+			intervals.Add(bb)
+			intervals.Sort()
+			return true
+		}
+		entries = append(entries, addr)
+		return true
+	})
+
+	insts := synthesizeRiscvDeltas(base, code, entries, func(pc uint64) bool {
+		return intervals.Find(pc) != nil
+	})
 
 	// Create a basic block of each range of consecutive visited instructions.
 	var bb *sdtypes.BasicBlock
