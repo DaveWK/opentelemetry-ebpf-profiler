@@ -270,14 +270,18 @@ func (f *riscvFrame) unwindInfo() sdtypes.UnwindInfo {
 }
 
 // riscvVDSOText returns the virtual address and the data of the executable
-// segment of the RISC-V vDSO.
-func riscvVDSOText(ef *pfelf.File) (uint64, []byte) {
+// segment of the RISC-V vDSO. A segment larger than maxSize is not read.
+func riscvVDSOText(ef *pfelf.File, maxSize uint64) (uint64, []byte) {
 	for i := range ef.Progs {
 		p := &ef.Progs[i]
 		if p.Type != elf.PT_LOAD || p.Flags&elf.PF_X == 0 {
 			continue
 		}
-		code, err := ef.VirtualMemory(int64(p.Vaddr), int(p.Filesz), maxVDSOCodeSize)
+		if p.Filesz > maxSize {
+			// VirtualMemory does not limit the size of a memory mapped file.
+			return 0, nil
+		}
+		code, err := ef.VirtualMemory(int64(p.Vaddr), int(p.Filesz), int(maxSize))
 		if err != nil {
 			return 0, nil
 		}
@@ -405,7 +409,7 @@ func synthesizeRiscvDeltas(base uint64, code []byte, entries []uint64,
 // functions (e.g. clock_gettime) have none. The stack deltas are synthesized here
 // by following the code from each dynamic function symbol.
 func addVDSOSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalData) {
-	base, code := riscvVDSOText(ef)
+	base, code := riscvVDSOText(ef, maxVDSOCodeSize)
 	end := base + uint64(len(code))
 	if len(code) == 0 || end < base {
 		return

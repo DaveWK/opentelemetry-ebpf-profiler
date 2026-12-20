@@ -286,6 +286,27 @@ func TestPLTRiscv64(t *testing.T) {
 	require.Equal(t, uint32(6), intervals.NumDeltas)
 }
 
+// TestVDSORiscv64TextLimit verifies that the executable segment of the vDSO is
+// read only if it is not larger than the limit.
+func TestVDSORiscv64TextLimit(t *testing.T) {
+	ef, err := pfelf.Open("testdata/vdso.riscv64")
+	require.NoError(t, err)
+	defer ef.Close()
+
+	// The executable segment is the first one of the file.
+	const textSize = 0x4d4
+
+	base, code := riscvVDSOText(ef, maxVDSOCodeSize)
+	require.Equal(t, uint64(0), base)
+	require.Len(t, code, textSize)
+
+	_, code = riscvVDSOText(ef, textSize)
+	require.Len(t, code, textSize)
+
+	_, code = riscvVDSOText(ef, textSize-1)
+	require.Empty(t, code)
+}
+
 // TestVDSORiscv64Wrap verifies that a jump to the last instruction address of
 // the address space ends the code path. See testdata/vdso-edge-riscv64.S.
 func TestVDSORiscv64Wrap(t *testing.T) {
