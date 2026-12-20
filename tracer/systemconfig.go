@@ -125,7 +125,8 @@ func calculateFieldOffset(t btf.Type, fieldSpec string) (uint, error) {
 }
 
 // getTSDBaseFieldSpec returns the architecture specific name of the `task_struct`
-// member that contains base address for thread specific data.
+// member that contains base address for thread specific data. An empty string
+// is returned if the architecture has no such member.
 func getTSDBaseFieldSpec() string {
 	//nolint:goconst
 	switch runtime.GOARCH {
@@ -133,6 +134,10 @@ func getTSDBaseFieldSpec() string {
 		return "thread.fsbase"
 	case "arm64":
 		return "thread.uw.tp_value"
+	case "riscv64":
+		// The thread pointer of a user task is only saved in the entry
+		// stack's struct pt_regs.
+		return ""
 	default:
 		panic("not supported")
 	}
@@ -238,8 +243,8 @@ func parseBTF(vars *SysConfigVars, needTPBase, needProcessStartTime bool,
 	}
 	vars.task_stack_offset = uint32(stackOffset)
 
-	if needTPBase {
-		tpbaseOffset, err := calculateFieldOffset(taskStruct, getTSDBaseFieldSpec())
+	if fieldSpec := getTSDBaseFieldSpec(); needTPBase && fieldSpec != "" {
+		tpbaseOffset, err := calculateFieldOffset(taskStruct, fieldSpec)
 		if err == nil {
 			vars.tpbase_offset = uint64(tpbaseOffset)
 		}
