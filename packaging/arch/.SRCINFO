@@ -1,6 +1,6 @@
 pkgbase = otelcol-ebpf-profiler
 	pkgdesc = OpenTelemetry Collector with the eBPF profiler for riscv64
-	pkgver = 0.166.0.r1605.gdef5ee7
+	pkgver = 0.166.0.r1606.g912f1a9
 	pkgrel = 1
 	url = https://github.com/DaveWK/opentelemetry-ebpf-profiler
 	arch = riscv64
@@ -15,13 +15,13 @@ pkgbase = otelcol-ebpf-profiler
 	depends = glibc
 	options = !debug
 	backup = etc/otelcol-ebpf-profiler/config.yaml
-	source = otelcol-ebpf-profiler-def5ee7f63a195b3e92aee07a5f22fdabddcf35a.tar.gz::https://github.com/DaveWK/opentelemetry-ebpf-profiler/archive/def5ee7f63a195b3e92aee07a5f22fdabddcf35a.tar.gz
-	sha256sums = f1afbce8a0122b5c7ebf3162f0b7af923ddfc28f57ddb6911bdcb62d28b0f900
+	source = otelcol-ebpf-profiler-912f1a9e3f2b5b4df601c851a74ba8304a7cdef6.tar.gz::https://github.com/DaveWK/opentelemetry-ebpf-profiler/archive/912f1a9e3f2b5b4df601c851a74ba8304a7cdef6.tar.gz
+	sha256sums = 185b9059dbd0b73efbaac9cadcc62e6538eedf5ef7ef37bcaa935650813cc9d1
 
 pkgname = otelcol-ebpf-profiler
 	conflicts = otelcol-ebpf-profiler-rvv
 
 pkgname = otelcol-ebpf-profiler-rvv
 	pkgdesc = OpenTelemetry Collector with the eBPF profiler for riscv64 with RVV 1.0 (GORISCV64=rva23u64)
-	provides = otelcol-ebpf-profiler=0.166.0.r1605.gdef5ee7
+	provides = otelcol-ebpf-profiler=0.166.0.r1606.g912f1a9
 	conflicts = otelcol-ebpf-profiler

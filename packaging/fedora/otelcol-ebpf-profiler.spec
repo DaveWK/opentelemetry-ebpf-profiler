@@ -1,7 +1,7 @@
 # Snapshot of the riscv64 branch of the fork. Update commit and commitdate
 # together, then make the vendor tarball for the new commit with
 # packaging/make-vendor-tarball.sh (see packaging/README.md).
-%global commit def5ee7f63a195b3e92aee07a5f22fdabddcf35a
+%global commit 912f1a9e3f2b5b4df601c851a74ba8304a7cdef6
 %global commitdate 20261220
 %global shortcommit %{sub %{commit} 1 7}
 %global archivecommit %{sub %{commit} 1 12}
@@ -168,5 +168,5 @@ fi
 %config(noreplace) %{_sysconfdir}/otelcol-ebpf-profiler/config.yaml
 
 %changelog
-* Sun Dec 20 2026 DaveWK <DaveWK225@protonmail.com> - 0.166.0^20261220gitdef5ee7-1
+* Sun Dec 20 2026 DaveWK <DaveWK225@protonmail.com> - 0.166.0^20261220git912f1a9-1
 - Initial package
