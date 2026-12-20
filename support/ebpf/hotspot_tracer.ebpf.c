@@ -9,10 +9,6 @@
 #include "tracemgmt.h"
 #include "types.h"
 
-// The frame layouts and the prologue and epilogue analysis below are
-// implemented for these architectures only.
-#if defined(__x86_64__) || defined(__aarch64__)
-
 // Information extracted from a JDK `CodeBlob` instance.
 typedef struct CodeBlobInfo {
   // The start address of the CodeBlob.
@@ -951,5 +947,3 @@ exit:
   record->state.unwind_error = error;
   return tail_call(ctx, record, unwinder);
 }
-
-#endif // __x86_64__ || __aarch64__

@@ -51,6 +51,10 @@ FLAGS=$(TARGET_FLAGS) -g \
 	-Xclang -fmacro-prefix-map=$(CURDIR)=$(REPRODUCIBLE_PREFIX)
 
 SRCS := $(wildcard *.ebpf.c)
+ifeq ($(TARGET_ARCH),riscv64)
+# The HotSpot unwinder is implemented for amd64 and arm64 only.
+SRCS := $(filter-out hotspot_tracer.ebpf.c,$(SRCS))
+endif
 OBJS := $(SRCS:.c=.$(TARGET_ARCH).o)
 DEPS := $(OBJS:.o=.d)
 
