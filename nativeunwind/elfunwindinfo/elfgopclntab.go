@@ -1245,6 +1245,8 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		if err != nil {
 			return fmt.Errorf("func %d pcspOff: %w", i, err)
 		}
+		// Each entry gives at most one stack delta: allocate them at once.
+		bb.Deltas = make(sdtypes.StackDeltaArray, 0, len(entries))
 		if parser, ok := funcParsers[int32(fun.nameOff)]; ok && parser(&bb, entries) {
 			ee.intervals.Add(bb)
 			continue

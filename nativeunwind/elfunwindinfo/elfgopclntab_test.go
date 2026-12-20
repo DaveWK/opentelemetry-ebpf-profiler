@@ -878,3 +878,23 @@ func TestFunctionUnwindInfoRiscv64(t *testing.T) {
 		}
 	}
 }
+
+// BenchmarkParseGoPclntabRiscv64 measures the stack delta extraction of a riscv64
+// Go binary, in which every function gets the stack deltas of its pcsp table.
+func BenchmarkParseGoPclntabRiscv64(b *testing.B) {
+	ef, err := pfelf.Open("testdata/helloworld.riscv64")
+	if err != nil {
+		b.Skipf("generated test file: %v", err)
+	}
+	defer ef.Close()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		ee := elfExtractor{
+			file:      ef,
+			hooks:     &extractionFilter{},
+			intervals: &sdtypes.IntervalData{},
+		}
+		require.NoError(b, ee.parseGoPclntab())
+	}
+}
