@@ -595,8 +595,14 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
   state->cfa = unwind_calc_register(state, info->baseReg, param);
 
   // Resolve Return Address, it is either the value of link register or
-  // stack address where RA is stored
-  u64 ra = unwind_calc_register(state, info->auxBaseReg, info->auxParam);
+  // stack address where RA is stored. The parameter of the link register
+  // rule is not an offset to RA: it locates the saved FP.
+  u64 ra;
+  if (info->auxBaseReg == UNWIND_REG_LR) {
+    ra = state->lr;
+  } else {
+    ra = unwind_calc_register(state, info->auxBaseReg, info->auxParam);
+  }
   if (!ra) {
     if (info->auxBaseReg == UNWIND_REG_LR) {
       increment_metric(metricID_UnwindNativeLr0);
@@ -615,6 +621,17 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
     if (state->lr_invalid) {
       increment_metric(metricID_UnwindNativeErrLrUnwindingMidTrace);
       return ERR_NATIVE_LR_UNWINDING_MID_TRACE;
+    }
+    if (info->auxParam) {
+      // s0 is the frame pointer, and a callee saved register for the code
+      // built without frame pointers. A function can save it without saving
+      // RA: leaf functions do so, and it is the state between the store or
+      // load of RA and s0 in a prologue or epilogue. The saved FP is then at
+      // CFA + auxParam.
+      u64 fp_addr = state->cfa + (u64)(s64)info->auxParam;
+      if (bpf_probe_read_user(&state->fp, sizeof(state->fp), (void *)fp_addr)) {
+        goto err_native_pc_read;
+      }
     }
   } else {
     DEBUG_PRINT("RA: %016lx", ra);
