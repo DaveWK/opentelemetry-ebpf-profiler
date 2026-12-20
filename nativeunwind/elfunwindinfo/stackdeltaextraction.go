@@ -127,6 +127,8 @@ func detectEntryCode(machine elf.Machine, code []byte) int {
 		return detectEntryX86(code)
 	case elf.EM_AARCH64:
 		return detectEntryARM(code)
+	case elf.EM_RISCV:
+		return detectEntryRISCV(code)
 	default:
 		return 0
 	}

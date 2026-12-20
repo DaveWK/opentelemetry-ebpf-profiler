@@ -9,7 +9,10 @@ package elfunwindinfo // import "go.opentelemetry.io/ebpf-profiler/nativeunwind/
 
 import (
 	"debug/elf"
+	"encoding/binary"
 	"fmt"
+
+	"golang.org/x/arch/riscv64/riscv64asm"
 
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/support"
@@ -137,4 +140,45 @@ func (regs *vmRegs) getUnwindInfoRISCV() sdtypes.UnwindInfo {
 	}
 
 	return info
+}
+
+// detectEntryRISCV matches the entry code of musl, and returns its length. It
+// has no FDE: the assembly code of _start jumps to the C code of _start_c which
+// follows it, and that jumps to __libc_start_main. glibc needs no matching, as
+// its _start has an FDE with an undefined return address.
+func detectEntryRISCV(code []byte) int {
+	// Refer to test cases for the seen assembly dumps.
+
+	// Match the load of the global pointer, which the linker does not relax:
+	// 'auipc gp, hi' and 'addi gp, gp, lo'
+	if len(code) < 8 || binary.LittleEndian.Uint32(code)&0xfff != 0x197 ||
+		binary.LittleEndian.Uint32(code[4:])&0xfffff != 0x18193 {
+		return 0
+	}
+
+	// Search for the second jump
+	numJumps := 0
+	for pos := 8; pos < len(code); {
+		inst, err := riscv64asm.Decode(code[pos:])
+		if err != nil {
+			return 0
+		}
+		pos += inst.Len
+		switch inst.Op {
+		case riscv64asm.ADD, riscv64asm.ADDI, riscv64asm.ANDI, riscv64asm.AUIPC,
+			riscv64asm.LD, riscv64asm.LUI, riscv64asm.LW:
+			// nop, allowed instruction
+		case riscv64asm.JAL, riscv64asm.JALR:
+			if link, _ := inst.Args[0].(riscv64asm.Reg); link != riscv64asm.X0 {
+				return 0
+			}
+			numJumps++
+			if numJumps == 2 {
+				return pos
+			}
+		default:
+			return 0
+		}
+	}
+	return 0
 }
