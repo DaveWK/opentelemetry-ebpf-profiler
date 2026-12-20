@@ -45,10 +45,14 @@ func TestCustomized(t *testing.T) {
 	cfg.Python.Disabled = true
 	require.Empty(t, cfg.Customized())
 
-	cfg.Ruby.SkipNativeResume = true
+	// Disabled features ask for nothing.
 	cfg.Go.Labels.Disabled = true
-	require.Equal(t, []string{"ruby", "go"}, cfg.Customized())
+	cfg.Go.Symbolization.Disabled = true
+	require.Empty(t, cfg.Customized())
 
-	cfg.Go.Disabled = true
+	cfg.Ruby.SkipNativeResume = true
 	require.Equal(t, []string{"ruby"}, cfg.Customized())
+
+	cfg.Ruby.Disabled = true
+	require.Empty(t, cfg.Customized())
 }

@@ -58,22 +58,34 @@ func NoInterpreters() Config {
 	}
 }
 
-// Customized returns the configuration names of the enabled interpreters whose
-// configuration differs from the default one. These are interpreters which the
-// user named in the configuration. An interpreter which is named with only
-// default values cannot be told from one which is not named.
+// Customized returns the configuration names of the enabled interpreters which
+// are configured to do something else than by default. These are interpreters
+// which the user named in the configuration. An interpreter which is named with
+// only default values cannot be told from one which is not named, and one with
+// only some of its features disabled asks for nothing.
 func (cfg Config) Customized() []string {
 	var names []string
 	v := reflect.ValueOf(cfg)
 	for i := range v.NumField() {
 		field := v.Field(i)
 		c, ok := reflect.TypeAssert[interpreter.Config](field)
-		if !ok || field.IsZero() || c.IsDisabled() {
+		if !ok || c.IsDisabled() || onlyDisables(field) {
 			continue
 		}
 		names = append(names, v.Type().Field(i).Tag.Get("mapstructure"))
 	}
 	return names
+}
+
+// onlyDisables checks if the interpreter configuration differs from the default
+// one at most by disabled features: all its other fields are zero.
+func onlyDisables(cfg reflect.Value) bool {
+	for _, field := range cfg.Fields() {
+		if !field.IsZero() && field.Type() != reflect.TypeFor[interpreter.BaseConfig]() {
+			return false
+		}
+	}
+	return true
 }
 
 // Loaders returns active loaders for all enabled interpreters.

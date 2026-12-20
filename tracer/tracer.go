@@ -337,12 +337,12 @@ func NewTracer(ctx context.Context, cfg *Config) (*Tracer, error) {
 		dropped := slices.DeleteFunc(cfg.InterpretersConfig.Customized(),
 			func(name string) bool { return slices.Contains(kept, name) })
 		if len(dropped) > 0 {
-			log.Warnf("Interpreter unwinders, Go labels and thread context are not "+
-				"implemented for %s: ignoring the configuration of %s",
+			log.Warnf("Interpreter unwinders, Go symbolization and labels, and thread "+
+				"context are not implemented for %s: ignoring the configuration of %s",
 				runtime.GOARCH, strings.Join(dropped, ", "))
 		} else {
-			log.Infof("Interpreter unwinders, Go labels and thread context are not "+
-				"implemented for %s: they are disabled", runtime.GOARCH)
+			log.Infof("Interpreter unwinders, Go symbolization and labels, and thread "+
+				"context are not implemented for %s: they are disabled", runtime.GOARCH)
 		}
 	}
 	cfg = &supportedCfg
