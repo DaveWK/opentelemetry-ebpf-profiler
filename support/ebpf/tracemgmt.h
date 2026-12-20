@@ -601,6 +601,12 @@ static inline EBPF_INLINE bool unwinder_unwind_frame_pointer_regs(UnwindState *s
   return true;
 }
 
+#if defined(__riscv)
+  // The maximum distance of the caller's frame pointer from the frame pointer
+  // of a leaf function which saved only the frame pointer.
+  #define RISCV_LEAF_CALLER_FP_MAX_DISTANCE (64 * 1024)
+#endif
+
 // unwinder_unwind_frame_pointer unwinds using the Frame Pointer.
 static inline EBPF_INLINE bool unwinder_unwind_frame_pointer(UnwindState *state)
 {
@@ -615,6 +621,25 @@ static inline EBPF_INLINE bool unwinder_unwind_frame_pointer(UnwindState *state)
   if (bpf_probe_read_user(regs, sizeof(regs), (void *)frame)) {
     return false;
   }
+#if defined(__riscv)
+  // A leaf function built with a frame pointer does not need to save RA, and
+  // compilers can then save only the caller's FP, in the slot just below FP
+  // where RA is otherwise. The stack walker of the kernel handles this in
+  // walk_stackframe():
+  // https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/riscv/kernel/stacktrace.c?h=v6.12#n66
+  // Such a frame is the topmost one, and RA is still in the link register. It
+  // is detected by the value in the RA slot: the caller's FP is a 16 byte
+  // aligned stack address shortly above this frame, unlike a code address.
+  if (!state->lr_invalid) {
+    u64 caller_fp = regs[1];
+    u64 distance  = caller_fp - state->fp;
+    bool aligned  = (caller_fp & 0xf) == 0;
+    if (distance >= sizeof(regs) && distance < RISCV_LEAF_CALLER_FP_MAX_DISTANCE && aligned) {
+      regs[0] = caller_fp;
+      regs[1] = state->lr;
+    }
+  }
+#endif
   return unwinder_unwind_frame_pointer_regs(state, regs);
 }
 
