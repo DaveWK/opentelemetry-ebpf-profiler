@@ -1127,8 +1127,8 @@ copy_state_regs(UnwindState *state, struct pt_regs *regs, bool interrupted_kerne
   state->return_address = interrupted_kernelmode && regs->syscallno != -1;
   state->lr_invalid     = false;
 #elif defined(__riscv)
-  state->pc = regs->epc;
-  state->sp = regs->sp;
+  state->pc  = regs->epc;
+  state->sp  = regs->sp;
   state->fp  = regs->s0;
   state->lr  = regs->ra;
   state->s2  = regs->s2;

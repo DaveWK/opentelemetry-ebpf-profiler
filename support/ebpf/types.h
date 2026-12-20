@@ -1011,13 +1011,13 @@ typedef struct UnwindInfo {
 #define UNWIND_REG_X86_R15 12
 
 // Flag to indicate a command (used inside Go stack delta generation only)
-#define UNWIND_FLAG_COMMAND   (1 << 0)
+#define UNWIND_FLAG_COMMAND       (1 << 0)
 // Flag to indicate that a full LR+FR frame is present on aarch64
-#define UNWIND_FLAG_FRAME     (1 << 1)
+#define UNWIND_FLAG_FRAME         (1 << 1)
 // Flag to indicate that unwinding is valid on leaf frames only (uses untracked register)
-#define UNWIND_FLAG_LEAF_ONLY (1 << 2)
+#define UNWIND_FLAG_LEAF_ONLY     (1 << 2)
 // Flag to indicate that the resolve CFA value should be dereferenced
-#define UNWIND_FLAG_DEREF_CFA (1 << 3)
+#define UNWIND_FLAG_DEREF_CFA     (1 << 3)
 // Flag to indicate a function which a signal handler made the interrupted code
 // call (riscv64): RA is the PC of the interrupted code and not a return address,
 // and its link register is in the slot below the CFA
@@ -1093,21 +1093,21 @@ _Static_assert(sizeof(struct StackDeltaMeta) == 12, "StackDeltaMeta must pack to
 #define STACK_DELTA_NATIVE_COMMAND_BIT 0x4000UL
 
 // Unsupported or no value for the register
-#define UNWIND_COMMAND_INVALID       0
+#define UNWIND_COMMAND_INVALID        0
 // For CFA: stop unwinding, this function is a stack root function
-#define UNWIND_COMMAND_STOP          1
+#define UNWIND_COMMAND_STOP           1
 // Unwind a PLT entry
-#define UNWIND_COMMAND_PLT           2
+#define UNWIND_COMMAND_PLT            2
 // Unwind a signal frame
-#define UNWIND_COMMAND_SIGNAL        3
+#define UNWIND_COMMAND_SIGNAL         3
 // Unwind using standard frame pointer
-#define UNWIND_COMMAND_FRAME_POINTER 4
+#define UNWIND_COMMAND_FRAME_POINTER  4
 // Cross the Go runtime.asmcgocall stack-switch boundary (arm64) by reading the
 // goroutine saved context from gobuf
-#define UNWIND_COMMAND_GO_ASMCGOCALL (STACK_DELTA_NATIVE_COMMAND_BIT | 5)
+#define UNWIND_COMMAND_GO_ASMCGOCALL  (STACK_DELTA_NATIVE_COMMAND_BIT | 5)
 // Unwind past Go runtime.morestack by reading the caller registers it saved
 // into the goroutine's gobuf
-#define UNWIND_COMMAND_GO_MORESTACK  (STACK_DELTA_NATIVE_COMMAND_BIT | 6)
+#define UNWIND_COMMAND_GO_MORESTACK   (STACK_DELTA_NATIVE_COMMAND_BIT | 6)
 // The commands below are for riscv64, where Go keeps no frame pointers. See
 // go_runtime.h for the code of the Go runtime which they unwind. There
 // UNWIND_COMMAND_GO_ASMCGOCALL is for the part of runtime.asmcgocall which has
