@@ -286,6 +286,68 @@ func TestPLTRiscv64(t *testing.T) {
 	require.Equal(t, uint32(6), intervals.NumDeltas)
 }
 
+// TestPLTRiscv64Covered verifies that the parts of the PLT of a RISC-V ELF file
+// which have stack deltas keep them, and that a PLT which is not inside of an
+// executable segment gets no stack deltas.
+func TestPLTRiscv64Covered(t *testing.T) {
+	ef, err := pfelf.Open("testdata/libplt.riscv64.so")
+	require.NoError(t, err)
+	defer ef.Close()
+
+	// The second half of the PLT header and the first half of the second
+	// PLT entry have stack deltas, as does the code which follows the PLT.
+	covered := func(start, end uint64) sdtypes.BasicBlock {
+		return sdtypes.BasicBlock{
+			Start: start,
+			End:   end,
+			Deltas: sdtypes.StackDeltaArray{
+				{Offset: 0, Info: sdtypes.UnwindInfoStop},
+				{Offset: 2, Info: sdtypes.UnwindInfoSignal},
+			},
+		}
+	}
+	lr := func(start, end uint64) sdtypes.BasicBlock {
+		return sdtypes.BasicBlock{
+			Start: start,
+			End:   end,
+			Deltas: sdtypes.StackDeltaArray{
+				{Offset: 0, Info: sdtypes.UnwindInfoLR},
+			},
+		}
+	}
+	intervals := &sdtypes.IntervalData{}
+	intervals.Add(covered(0x2a0, 0x2b0))
+	intervals.Add(covered(0x2c0, 0x2c8))
+	intervals.Add(covered(0x2d0, 0x2e2))
+
+	addPLTSyntheticRecordRiscv64(ef, intervals)
+	blocks := make([]sdtypes.BasicBlock, 0, len(intervals.Blocks))
+	for _, bb := range intervals.Blocks {
+		blocks = append(blocks, *bb)
+	}
+	require.Equal(t, []sdtypes.BasicBlock{
+		lr(0x290, 0x2a0),
+		covered(0x2a0, 0x2b0),
+		lr(0x2b0, 0x2c0),
+		covered(0x2c0, 0x2c8),
+		lr(0x2c8, 0x2d0),
+		covered(0x2d0, 0x2e2),
+	}, blocks)
+	require.Equal(t, uint32(9), intervals.NumDeltas)
+
+	// The section header of the PLT gives a size which ends after the
+	// executable segment, and one which wraps around the address space.
+	plt := ef.Section(".plt")
+	require.NotNil(t, plt)
+	require.Equal(t, uint64(0x290), plt.Addr)
+	for _, size := range []uint64{0x1000, 1 << 40, ^uint64(0x28f), ^uint64(0x27f)} {
+		plt.Size = size
+		intervals = &sdtypes.IntervalData{}
+		addPLTSyntheticRecordRiscv64(ef, intervals)
+		require.Emptyf(t, intervals.Blocks, "size %#x", size)
+	}
+}
+
 // TestVDSORiscv64TextLimit verifies that the executable segment of the vDSO is
 // read only if it is not larger than the limit.
 func TestVDSORiscv64TextLimit(t *testing.T) {

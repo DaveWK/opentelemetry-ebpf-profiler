@@ -6,6 +6,7 @@ package execinfomanager // import "go.opentelemetry.io/ebpf-profiler/processmana
 import (
 	"debug/elf"
 	"slices"
+	"sort"
 
 	aa "golang.org/x/arch/arm64/arm64asm"
 	ra "golang.org/x/arch/riscv64/riscv64asm"
@@ -576,7 +577,8 @@ func addVDSOSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalDa
 // is the CFA and the return address is in the link register.
 // https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/v1.0/riscv-elf.adoc#program-linkage-table
 func addPLTSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalData) {
-	numBlocks := len(intervals.Blocks)
+	// The stack deltas extracted from .eh_frame are sorted by address.
+	covered := intervals.Blocks
 	// The PLT entries of the IFUNC symbols of a static executable are in .iplt.
 	for _, name := range []string{".plt", ".iplt"} {
 		plt := ef.Section(name)
@@ -584,18 +586,37 @@ func addPLTSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalDat
 			plt.Flags&elf.SHF_EXECINSTR == 0 {
 			continue
 		}
-		if intervals.Find(plt.Addr) != nil || intervals.Find(plt.Addr+plt.Size-1) != nil {
-			// Already covered by .eh_frame.
+		// The section headers are not used to load the file, and nothing
+		// checks them: the PLT has to be inside of an executable segment.
+		start, end := plt.Addr, plt.Addr+plt.Size
+		p := ef.ProgByVirtualAddress(start)
+		if end < start || p == nil || p.Flags&elf.PF_X == 0 || end-p.Vaddr > p.Memsz {
 			continue
 		}
-		bb := sdtypes.BasicBlock{
-			Start: plt.Addr,
-			End:   plt.Addr + plt.Size,
+		// The parts which .eh_frame covers keep their stack deltas.
+		for start < end {
+			idx := sort.Search(len(covered), func(i int) bool {
+				return covered[i].End > start
+			})
+			gapEnd := end
+			if idx < len(covered) {
+				gapEnd = min(end, covered[idx].Start)
+			}
+			if gapEnd > start {
+				// Add merges a block into the last one if they are alike,
+				// which is not the block preceding this one.
+				bb := &sdtypes.BasicBlock{Start: start, End: gapEnd}
+				bb.Deltas.Add(0, sdtypes.UnwindInfoLR)
+				intervals.Blocks = append(intervals.Blocks, bb)
+				intervals.NumDeltas++
+			}
+			if idx == len(covered) {
+				break
+			}
+			start = covered[idx].End
 		}
-		bb.Deltas.Add(0, sdtypes.UnwindInfoLR)
-		intervals.Add(bb)
 	}
-	if len(intervals.Blocks) != numBlocks {
+	if len(intervals.Blocks) != len(covered) {
 		intervals.Sort()
 	}
 }
