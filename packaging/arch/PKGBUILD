@@ -9,9 +9,9 @@
 pkgbase=otelcol-ebpf-profiler
 pkgname=(otelcol-ebpf-profiler otelcol-ebpf-profiler-rvv)
 _collector=0.166.0
-_commit=912f1a9e3f2b5b4df601c851a74ba8304a7cdef6
+_commit=6f91d3d026ded32d02c836d9f9bb2ffaf5b41ca3
 # Collector version, number of commits and commit of the riscv64 snapshot.
-pkgver=0.166.0.r1606.g912f1a9
+pkgver=0.166.0.r1608.g6f91d3d
 pkgrel=1
 pkgdesc='OpenTelemetry Collector with the eBPF profiler for riscv64'
 arch=('riscv64')
@@ -25,7 +25,7 @@ backup=('etc/otelcol-ebpf-profiler/config.yaml')
 # One debug package for both variants would hold two files at the same path.
 options=('!debug')
 source=("${pkgbase}-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('185b9059dbd0b73efbaac9cadcc62e6538eedf5ef7ef37bcaa935650813cc9d1')
+sha256sums=('8740adf36a4573b7460900f12381c4243d36615c44432c056b47f54f79d41c17')
 
 _srcdir="opentelemetry-ebpf-profiler-${_commit}"
 
