@@ -325,6 +325,11 @@ func schedProcessFreeHookName(progNames libpf.Set[string]) string {
 
 // NewTracer loads eBPF code and map definitions from the ELF module at the configured path.
 func NewTracer(ctx context.Context, cfg *Config) (*Tracer, error) {
+	// Enable only the interpreters that are implemented for this architecture.
+	supportedCfg := *cfg
+	supportedCfg.InterpretersConfig = cfg.InterpretersConfig.Supported()
+	cfg = &supportedCfg
+
 	kernelSymbolizer, err := kallsyms.NewSymbolizer()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read kernel symbols: %v", err)
