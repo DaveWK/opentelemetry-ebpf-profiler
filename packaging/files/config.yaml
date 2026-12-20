@@ -1,0 +1,51 @@
+# Example configuration for otelcol-ebpf-profiler.
+#
+# The profiling receiver samples every process on the host with eBPF and the
+# OTLP exporter sends the profiles over gRPC to an OTLP endpoint on this host
+# (for example a local OpenTelemetry Collector or a profiling backend that
+# accepts OTLP profiles). Change the endpoint to send them elsewhere.
+#
+# Profiles are still a development signal in the collector: the systemd unit
+# starts the collector with --feature-gates=+service.profilesSupport.
+#
+# Receiver options are documented in
+# https://github.com/open-telemetry/opentelemetry-ebpf-profiler/blob/main/collector/README.md
+
+receivers:
+  profiling:
+    # samples_per_second: 20
+    # reporter_interval: 5s
+
+processors:
+  resource_detection:
+    detectors: [system]
+    system:
+      hostname_sources: [os]
+
+exporters:
+  otlp:
+    endpoint: localhost:4317
+    tls:
+      insecure: true
+
+service:
+  telemetry:
+    logs:
+      level: info
+    # The collector's own metrics are off: by default they are served on
+    # localhost:8888, which a local collector receiving the profiles already
+    # uses. To turn them on, set a level and another port, e.g.
+    #   level: normal
+    #   readers:
+    #     - pull:
+    #         exporter:
+    #           prometheus:
+    #             host: localhost
+    #             port: 8889
+    metrics:
+      level: none
+  pipelines:
+    profiles:
+      receivers: [profiling]
+      processors: [resource_detection]
+      exporters: [otlp]

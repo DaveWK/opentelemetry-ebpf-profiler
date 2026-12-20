@@ -1,0 +1,48 @@
+[Unit]
+Description=OpenTelemetry Collector with the eBPF profiler
+Documentation=https://github.com/DaveWK/opentelemetry-ebpf-profiler/tree/riscv64/packaging
+After=network.target
+
+[Service]
+Type=simple
+# Runs as root: loading the eBPF programs and reading other processes' memory
+# and executables needs CAP_BPF, CAP_PERFMON, CAP_SYS_ADMIN, CAP_SYS_PTRACE and
+# CAP_SYS_RESOURCE, and reading kernel symbol addresses from /proc/kallsyms
+# needs CAP_SYSLOG, so the capability set is not narrowed further.
+ExecStart=/usr/bin/otelcol-ebpf-profiler --config=/etc/otelcol-ebpf-profiler/config.yaml --feature-gates=+service.profilesSupport
+Restart=on-failure
+RestartSec=10s
+
+# The collector writes nothing to the file system; everything is read-only.
+ProtectSystem=strict
+# Read-only rather than hidden: executables and libraries of processes started
+# from home directories stay readable.
+ProtectHome=read-only
+PrivateTmp=yes
+# Kernel interfaces, read-only. Not ProtectKernelTunables=yes: that also hides
+# /proc/kallsyms, which the profiler reads for kernel symbols. Under /sys it
+# reads the BTF (/sys/kernel/btf), module build IDs (/sys/module), the online
+# CPUs and the tracepoint IDs in tracefs (/sys/kernel/tracing); it writes none.
+ReadOnlyPaths=/proc/sys -/proc/sysrq-trigger -/proc/acpi -/proc/fs -/proc/irq -/proc/latency_stats -/proc/timer_stats /sys
+# With obi_process_ctx enabled the receiver pins maps under bpf_fs_root.
+ReadWritePaths=-/sys/fs/bpf
+InaccessiblePaths=-/proc/kcore
+# Module loading is denied and /usr/lib/modules hidden; the profiler loads no
+# modules and reads their symbols from /proc/kallsyms and /sys/module.
+ProtectKernelModules=yes
+# The profiler only reads the cgroup tree (container IDs).
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# The profiler does not create sockets beyond IP for the exporters, netlink
+# for kernel module load events (kobject uevents), and UNIX sockets.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Go needs no writable and executable memory; the kernel JITs the eBPF programs.
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
