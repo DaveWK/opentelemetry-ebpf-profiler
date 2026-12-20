@@ -335,6 +335,14 @@ var sigretCodeMap = map[elf.Machine][]byte{
 		// syscall
 		0x0f, 0x05,
 	},
+	elf.EM_RISCV: {
+		// https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/riscv/kernel/vdso/rt_sigreturn.S?h=v6.12#n10
+		// The kernel makes signal handlers return to this vDSO function.
+		// li a7, 139
+		0x93, 0x08, 0xb0, 0x08,
+		// ecall
+		0x73, 0x00, 0x00, 0x00,
+	},
 }
 
 // vmReg describes the register unwinding state in dwarf virtual machine
@@ -382,6 +390,8 @@ func getRegName(arch elf.Machine, reg uleb128) string {
 		return getRegNameARM(reg)
 	case arch == elf.EM_X86_64:
 		return getRegNameX86(reg)
+	case arch == elf.EM_RISCV:
+		return getRegNameRISCV(reg)
 	default:
 		log.Errorf("Unexpected register index value: %d", reg)
 		return fmt.Sprintf("unk%d", reg)
@@ -475,6 +485,8 @@ func (regs *vmRegs) reg(ndx uleb128) *vmReg {
 		return regs.regARM(ndx)
 	case elf.EM_X86_64:
 		return regs.regX86(ndx)
+	case elf.EM_RISCV:
+		return regs.regRISCV(ndx)
 	default:
 		return nil
 	}
@@ -799,6 +811,8 @@ func (regs *vmRegs) getUnwindInfo(allowGenericRegisters bool) sdtypes.UnwindInfo
 		info = regs.getUnwindInfoARM()
 	case elf.EM_X86_64:
 		info = regs.getUnwindInfoX86()
+	case elf.EM_RISCV:
+		info = regs.getUnwindInfoRISCV()
 	default:
 		panic(fmt.Sprintf("architecture %d is not supported", regs.arch))
 	}
@@ -815,6 +829,8 @@ func newVMRegs(arch elf.Machine) vmRegs {
 		return newVMRegsARM()
 	case elf.EM_X86_64:
 		return newVMRegsX86()
+	case elf.EM_RISCV:
+		return newVMRegsRISCV()
 	default:
 		panic(fmt.Sprintf("architecture %d is not supported", arch))
 	}
@@ -1028,11 +1044,6 @@ func readEhframe(ef *pfelf.File) (elfRegion, error) {
 // walkFDEs walks .debug_frame or .eh_frame section, and processes it for stack deltas.
 func (ee *elfExtractor) walkFDEs(ef *pfelf.File, frames elfRegion, debugFrame bool) error {
 	var err error
-
-	if ef.Machine == elf.EM_RISCV {
-		// The DWARF register rules are not implemented for riscv64.
-		return nil
-	}
 
 	cieCache, err := lru.New[int64, *cieInfo](cieCacheSize, hashInt64)
 	if err != nil {

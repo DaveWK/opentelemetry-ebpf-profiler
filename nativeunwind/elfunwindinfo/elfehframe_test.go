@@ -122,24 +122,92 @@ func TestEhFrame(t *testing.T) {
 	}
 }
 
-// TestEhFrameRiscv64 verifies that the .eh_frame of a riscv64 ELF is not
-// processed, as the DWARF register rules are not implemented for riscv64.
+// TestEhFrameRiscv64 verifies the unwind rules generated for riscv64. The
+// rules of testdata/Makefile build libehframe.riscv64.so with GCC from
+// ehframe-riscv64.c, compiled with and without frame pointers, and from the
+// hand written functions of ehframe-riscv64.S.
 func TestEhFrameRiscv64(t *testing.T) {
-	ef, err := pfelf.Open("testdata/test.so")
+	const (
+		sp  = support.UnwindRegSp
+		fp  = support.UnwindRegFp
+		lr  = support.UnwindRegLr
+		cfa = support.UnwindRegCfa
+	)
+	delta := func(baseReg uint8, param int32, auxBaseReg uint8, auxParam int32,
+		flags uint8,
+	) sdtypes.UnwindInfo {
+		return sdtypes.UnwindInfo{
+			Flags:      flags,
+			BaseReg:    baseReg,
+			AuxBaseReg: auxBaseReg,
+			Param:      param,
+			AuxParam:   auxParam,
+		}
+	}
+	frame := support.UnwindFlagFrame
+
+	res := map[uintptr]sdtypes.UnwindInfo{
+		// fp_leaf: prologue, body and epilogue of a frame pointer function
+		0x600: sdtypes.UnwindInfoLR,
+		0x602: delta(sp, 16, lr, 0, 0),
+		0x606: delta(sp, 16, cfa, -8, frame),
+		0x608: delta(fp, 0, cfa, -8, frame),
+		// RA is restored, and s0 is still to be restored
+		0x624: delta(fp, 0, lr, -16, 0),
+		0x626: delta(sp, 16, lr, 0, 0),
+		// fp_nonleaf: s0 is saved before RA
+		0x638: delta(sp, 176, lr, -16, 0),
+		0x63a: delta(fp, 0, lr, -16, 0),
+		0x646: delta(fp, 0, cfa, -8, frame),
+		// fp_variadic: the frame record is below the register save area
+		0x6ce: delta(sp, 112, cfa, -72, frame),
+		0x6d0: delta(fp, 64, cfa, -72, frame),
+		0x70a: delta(fp, 64, lr, -80, 0),
+		// nofp_leaf: no frame
+		0x726: sdtypes.UnwindInfoLR,
+		// nofp_nonleaf: s0 is a callee saved register
+		0x74c: delta(sp, 160, cfa, -8, frame),
+		0x772: delta(sp, 160, lr, -16, 0),
+		// nofp_dynamic: s0 is the CFA base register of a dynamic frame
+		0x78c: delta(fp, 0, cfa, -8, frame),
+		0x7b8: delta(sp, 32, cfa, -8, frame),
+		// nofp_variadic
+		0x7d2: delta(sp, 96, cfa, -72, frame),
+		// asm_start: undefined RA
+		0x820: sdtypes.UnwindInfoStop,
+		// asm_leaf_s0: s0 is saved at the bottom of the frame, RA is not saved
+		0x854: delta(sp, 32, lr, -32, 0),
+		// asm_split: s0 is not saved next to RA, so it is not restored
+		0x864: delta(sp, 32, cfa, -8, 0),
+		0x866: delta(sp, 32, cfa, -8, 0),
+		0x86c: delta(sp, 32, lr, -32, 0),
+		// asm_ra_in_t0: RA in another register is not supported
+		0x882: sdtypes.UnwindInfoInvalid,
+	}
+
+	ef, err := pfelf.Open("testdata/libehframe.riscv64.so")
 	require.NoError(t, err)
 	defer ef.Close()
+	require.Equal(t, elf.EM_RISCV, ef.Machine)
 
-	// The CIE and FDE formats do not depend on the machine.
-	ef.Machine = elf.EM_RISCV
-
+	tester := ehtester{t, res, 0}
 	ee := elfExtractor{
 		file:      ef,
 		intervals: &sdtypes.IntervalData{},
-		hooks:     &extractionFilter{},
+		hooks:     &tester,
 	}
 	err = ee.parseEHFrame()
 	require.NoError(t, err)
-	assert.Empty(t, ee.intervals.Blocks)
+	assert.Equal(t, len(res), tester.found)
+
+	// asm_sigreturn is detected by its code, and asm_sigframe by the signal
+	// frame augmentation of its CIE. Their adjacent blocks are merged.
+	for _, addr := range []uint64{0x830, 0x840} {
+		bb := ee.intervals.Find(addr)
+		require.NotNil(t, bb)
+		assert.Equal(t, sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoSignal}},
+			bb.Deltas)
+	}
 }
 
 func TestParseCIE(t *testing.T) {
