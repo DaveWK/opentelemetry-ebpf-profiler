@@ -592,6 +592,16 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L433-L475
 // The path without a g is new in Go 1.27.
 //
+// The words are stored after the push, so at first the slots hold those of an
+// earlier call. They are used only if they give the frame of this call: right
+// above them if the stacks were not switched, and else, as only m.curg
+// switches, the stack pointer which gosave_systemstack_switch saved in its
+// g.sched.
+//
+// After the C function returned, asmcgocall loads the stack pointer of its
+// frame before it removes the frame. On a goroutine, which is in s11 again
+// then, that stack pointer is the one in its g.sched.
+//
 // This differs from arm64, where the saved frame pointer of the goroutine is
 // read from g.sched and the frame pointer chain is followed from there.
 static inline EBPF_INLINE ErrorCode go_unwind_asmcgocall(PerCPURecord *record, UnwindState *state)
@@ -599,8 +609,13 @@ static inline EBPF_INLINE ErrorCode go_unwind_asmcgocall(PerCPURecord *record, U
   increment_metric(metricID_UnwindGoAsmcgocallAttempts);
 
   GoRuntimeOffsets *offs = &record->goOffsets;
+  u8 *scratch            = (u8 *)record->goUnwindScratch.buf;
+  GoRuntimeCtx ctx       = {};
   const u64 g_register   = state->s11;
-  ErrorCode err          = go_validate_runtime_offsets(offs);
+  // Without a switch of stacks the two words are right below the frame.
+  const u64 frame_sp     = state->sp + 2 * sizeof(u64);
+  u64 pc, sp, sched_sp;
+  ErrorCode err = go_validate_runtime_offsets(offs);
   if (err != ERR_OK) {
     goto unwind_failure;
   }
@@ -611,32 +626,58 @@ static inline EBPF_INLINE ErrorCode go_unwind_asmcgocall(PerCPURecord *record, U
     goto unwind_failure;
   }
 
-  u64 pc, sp = saved[1];
-  if (saved[0]) {
-    // The C code may have changed s11, and the frames above are those of the saved g.
-    u8 *scratch      = (u8 *)record->goUnwindScratch.buf;
-    GoRuntimeCtx ctx = {};
-    state->s11       = saved[0];
-    if (go_runtime_load_ctx(offs, state, scratch, &ctx) != ERR_OK) {
-      goto unwind_failure;
+  if (!saved[0]) {
+    // A thread without a g: the second word is the stack pointer of the frame.
+    sp = saved[1];
+    if (sp != frame_sp) {
+      DEBUG_PRINT("asmcgocall: the saved stack pointer is not that of the frame");
+      goto restored;
     }
-    // The words are those of asmcgocall only if the first is a g of its m.
-    if (ctx.g != ctx.m_curg && ctx.g != ctx.m_g0 && ctx.g != ctx.m_gsignal) {
-      DEBUG_PRINT("asmcgocall: the saved g is not a g of its m");
-      goto unwind_failure;
-    }
-    // g.stack is the first field of g: its lo and hi.
-    u64 stack[2];
-    if (bpf_probe_read_user(stack, sizeof(stack), (void *)ctx.g)) {
-      goto unwind_failure;
-    }
-    sp = stack[1] - saved[1];
-    if (sp < stack[0] || sp >= stack[1]) {
-      DEBUG_PRINT("asmcgocall: the saved stack depth is not in the stack of the saved g");
-      goto unwind_failure;
-    }
+    goto frame;
   }
 
+  // The C code may have changed s11, and the frames above are those of the saved g.
+  state->s11 = saved[0];
+  if (go_load_g_ctx(offs, state, scratch, &ctx) != ERR_OK) {
+    DEBUG_PRINT("asmcgocall: the saved g is not a g of its m");
+    goto restored;
+  }
+  // g.stack is the first field of g: its lo and hi.
+  u64 stack[2];
+  if (bpf_probe_read_user(stack, sizeof(stack), (void *)ctx.g)) {
+    goto restored;
+  }
+  sp = stack[1] - saved[1];
+  if (sp < stack[0] || sp >= stack[1]) {
+    DEBUG_PRINT("asmcgocall: the saved stack depth is not in the stack of the saved g");
+    goto restored;
+  }
+  if (sp == frame_sp) {
+    goto frame;
+  }
+  if (
+    ctx.g != ctx.m_curg ||
+    bpf_probe_read_user(&sched_sp, sizeof(sched_sp), (void *)(ctx.g + offs->sched_sp_off)) ||
+    sched_sp != sp) {
+    DEBUG_PRINT("asmcgocall: the saved words are not those of this call");
+    goto restored;
+  }
+  goto frame;
+
+restored:
+  // The stack pointer may be the frame again, on the stack of m.curg.
+  state->s11 = g_register;
+  if (go_load_g_ctx(offs, state, scratch, &ctx) != ERR_OK || ctx.g != ctx.m_curg) {
+    goto unwind_failure;
+  }
+  if (
+    bpf_probe_read_user(&sched_sp, sizeof(sched_sp), (void *)(ctx.g + offs->sched_sp_off)) ||
+    sched_sp != state->sp) {
+    goto unwind_failure;
+  }
+  sp = state->sp;
+
+frame:
   if (bpf_probe_read_user(&pc, sizeof(pc), (void *)sp) || !pc) {
     DEBUG_PRINT("asmcgocall: failed to read the return address");
     goto unwind_failure;
