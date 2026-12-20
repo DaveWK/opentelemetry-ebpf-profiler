@@ -320,6 +320,8 @@ func riscvVDSOText(ef *pfelf.File, maxSize uint64) (uint64, []byte) {
 // riscvInst is the stack delta synthesized for one RISC-V instruction.
 type riscvInst struct {
 	info sdtypes.UnwindInfo
+	// frame is the frame state with which the instruction was reached.
+	frame riscvFrame
 	// fn is the entry address of the function from which the instruction
 	// was reached.
 	fn uint64
@@ -356,7 +358,8 @@ func riscvIsTrap(inst *ra.Inst) bool {
 // All instructions of a function get the invalid stack delta if the function does
 // something which is not tracked: a call with a link register other than ra, a
 // write to ra, sp or s0 which loses the CFA or the value of the caller, a stack
-// pointer above the CFA, or reaching the entry of another function with a frame.
+// pointer above the CFA, reaching the entry of another function with a frame, or
+// reaching an instruction which is reached with another frame state as well.
 //
 // Code for which covered returns true is not followed. Code which is not
 // reachable from the entries gets no stack deltas.
@@ -424,8 +427,17 @@ func synthesizeRiscvDeltas(base uint64, code []byte, entries []uint64,
 					break
 				}
 				inst := &insts[(pc-base)/2]
-				if inst.size != 0 || covered(pc) {
-					// Already visited, or covered by .eh_frame.
+				if inst.size != 0 {
+					// Already visited. The code paths which join there
+					// have to agree on the frame state.
+					if inst.frame != frame {
+						invalid[fn] = struct{}{}
+						invalid[inst.fn] = struct{}{}
+					}
+					break
+				}
+				if covered(pc) {
+					// Covered by .eh_frame.
 					break
 				}
 				decoded, err := ra.Decode(code[pc-base:])
@@ -435,6 +447,7 @@ func synthesizeRiscvDeltas(base uint64, code []byte, entries []uint64,
 					break
 				}
 				inst.info = frame.unwindInfo()
+				inst.frame = frame
 				inst.fn = fn
 				inst.size = uint8(decoded.Len)
 				if riscvIsTrap(&decoded) {

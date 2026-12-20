@@ -129,3 +129,30 @@ callee:
 	ld	ra, 8(sp)
 	addi	sp, sp, 16
 	ret
+
+// Two code paths reach an instruction with different frame states: one of them
+// sets up a frame, and the other does not.
+	.balign	32
+	.globl	__vdso_join
+	.type	__vdso_join, @function
+__vdso_join:
+	beqz	a0, 1f
+	addi	sp, sp, -16
+1:	li	a0, 0
+	li	a1, 0
+	ret
+	.size	__vdso_join, .-__vdso_join
+
+// Two code paths reach an instruction with the same frame state.
+	.balign	16
+	.globl	__vdso_samejoin
+	.type	__vdso_samejoin, @function
+__vdso_samejoin:
+	addi	sp, sp, -16
+	sd	ra, 8(sp)
+	beqz	a0, 1f
+	li	a0, 1
+1:	ld	ra, 8(sp)
+	addi	sp, sp, 16
+	ret
+	.size	__vdso_samejoin, .-__vdso_samejoin

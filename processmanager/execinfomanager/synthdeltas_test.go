@@ -477,6 +477,23 @@ func TestVDSORiscv64GiveUp(t *testing.T) {
 		{0x10ac, new(riscvDelta(sp, 16, 0, 0))},
 		{0x10ae, &lr},
 		{0x10b0, nil},
+
+		// __vdso_join: 'li a0, 0' is reached with a frame and without
+		{0x10c0, &invalid},
+		{0x10c2, &invalid},
+		{0x10c4, &invalid},
+		{0x10c6, &invalid},
+		{0x10c8, &invalid},
+
+		// __vdso_samejoin: 'ld ra, 8(sp)' is reached with the same frame twice
+		{0x10d0, &lr},
+		{0x10d2, new(riscvDelta(sp, 16, 0, 0))},
+		{0x10d4, new(raSaved(16))},
+		{0x10d6, new(raSaved(16))},
+		{0x10d8, new(raSaved(16))},
+		{0x10da, new(riscvDelta(sp, 16, 0, 0))},
+		{0x10dc, &lr},
+		{0x10de, nil},
 	}
 
 	for _, e := range expected {
