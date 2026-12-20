@@ -1113,7 +1113,7 @@ _Static_assert(sizeof(struct StackDeltaMeta) == 12, "StackDeltaMeta must pack to
 // UNWIND_COMMAND_GO_ASMCGOCALL is for the part of runtime.asmcgocall which has
 // pushed the g and the stack depth it returns to, and
 // UNWIND_COMMAND_GO_MORESTACK is for all of runtime.morestack.
-// Unwind the parts of runtime.systemstack and runtime.asmcgocall which have their frame
+// Unwind the part of runtime.systemstack which has its frame
 #define UNWIND_COMMAND_GO_SYSTEMSTACK (STACK_DELTA_NATIVE_COMMAND_BIT | 7)
 // Unwind runtime.mcall
 #define UNWIND_COMMAND_GO_MCALL       (STACK_DELTA_NATIVE_COMMAND_BIT | 8)
@@ -1121,6 +1121,8 @@ _Static_assert(sizeof(struct StackDeltaMeta) == 12, "StackDeltaMeta must pack to
 #define UNWIND_COMMAND_GO_VDSOCALL    (STACK_DELTA_NATIVE_COMMAND_BIT | 9)
 // Unwind the part of runtime.nanotime1 and runtime.walltime which sets up the call of the vDSO
 #define UNWIND_COMMAND_GO_VDSOSETUP   (STACK_DELTA_NATIVE_COMMAND_BIT | 10)
+// Unwind the part of runtime.asmcgocall which has its frame
+#define UNWIND_COMMAND_GO_CGOFRAME    (STACK_DELTA_NATIVE_COMMAND_BIT | 11)
 
 // Keep stack deltas in 64kB pages to limit search space and to fit the low address
 // bits into the addrLow field of struct StackDelta.

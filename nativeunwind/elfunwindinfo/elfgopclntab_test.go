@@ -228,7 +228,7 @@ func TestRiscv64SwitchFunc(t *testing.T) {
 			ok: true,
 			deltas: sdtypes.StackDeltaArray{
 				{Offset: 0, Info: lr},
-				{Offset: 8, Info: sdtypes.UnwindInfoGoSystemstack},
+				{Offset: 8, Info: sdtypes.UnwindInfoGoCgoframe},
 				{Offset: 68, Info: sdtypes.UnwindInfoGoAsmcgocall},
 				{Offset: 124, Info: lr},
 			},
@@ -239,7 +239,7 @@ func TestRiscv64SwitchFunc(t *testing.T) {
 			ok: true,
 			deltas: sdtypes.StackDeltaArray{
 				{Offset: 0, Info: lr},
-				{Offset: 6, Info: sdtypes.UnwindInfoGoSystemstack},
+				{Offset: 6, Info: sdtypes.UnwindInfoGoCgoframe},
 				{Offset: 56, Info: sdtypes.UnwindInfoGoAsmcgocall},
 				{Offset: 94, Info: lr},
 				{Offset: 98, Info: frame8},
@@ -433,7 +433,7 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 	lr := sdtypes.UnwindInfoLR
 	vdsoCall := []sdtypes.UnwindInfo{lr, sdtypes.UnwindInfoGoVdsosetup, sdtypes.UnwindInfoGoVdsocall,
 		lr, riscv64FrameInfo(48), lr}
-	asmcgocall := []sdtypes.UnwindInfo{lr, sdtypes.UnwindInfoGoSystemstack,
+	asmcgocall := []sdtypes.UnwindInfo{lr, sdtypes.UnwindInfoGoCgoframe,
 		sdtypes.UnwindInfoGoAsmcgocall, lr}
 	switchFuncs := map[string][][]sdtypes.UnwindInfo{
 		"runtime.morestack": {{sdtypes.UnwindInfoGoMorestack}},

@@ -49,7 +49,7 @@ var UnwindInfoGoMorestack = UnwindInfo{Flags: support.UnwindFlagCommand,
 }
 
 // UnwindInfoGoSystemstack is the stack delta info for the part of runtime.systemstack
-// and of runtime.asmcgocall which has its frame on RISC-V.
+// which has its frame on RISC-V.
 var UnwindInfoGoSystemstack = UnwindInfo{Flags: support.UnwindFlagCommand,
 	Param: support.UnwindCommandGoSystemstack,
 }
@@ -69,6 +69,12 @@ var UnwindInfoGoVdsocall = UnwindInfo{Flags: support.UnwindFlagCommand,
 // runtime.walltime which sets up the call of the vDSO on RISC-V.
 var UnwindInfoGoVdsosetup = UnwindInfo{Flags: support.UnwindFlagCommand,
 	Param: support.UnwindCommandGoVdsosetup,
+}
+
+// UnwindInfoGoCgoframe is the stack delta info for the part of runtime.asmcgocall which
+// has its frame on RISC-V.
+var UnwindInfoGoCgoframe = UnwindInfo{Flags: support.UnwindFlagCommand,
+	Param: support.UnwindCommandGoCgoframe,
 }
 
 // UnwindInfoLR contains the description to unwind ARM64 function without a frame (LR only).

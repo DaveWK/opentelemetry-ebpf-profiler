@@ -443,8 +443,9 @@ go_load_g_ctx(GoRuntimeOffsets *offs, UnwindState *state, u8 *scratch, GoRuntime
 // the function which called it, mcall the pc and sp of its caller, and
 // gosave_systemstack_switch the sp of systemstack and asmcgocall, whose frame
 // of 8 bytes holds the return address. UNWIND_COMMAND_GO_SYSTEMSTACK is for
-// both of these. asmcgocall of Go 1.27 runs on a thread without a g with s11
-// zero, and does not switch then.
+// that of systemstack, and UNWIND_COMMAND_GO_CGOFRAME for that of asmcgocall.
+// asmcgocall of Go 1.27 runs on a thread without a g with s11 zero, and does
+// not switch then.
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L199-L246
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L286-L324
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L379-L401
@@ -467,13 +468,18 @@ go_load_g_ctx(GoRuntimeOffsets *offs, UnwindState *state, u8 *scratch, GoRuntime
 static inline EBPF_INLINE ErrorCode
 go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
 {
-  if (command == UNWIND_COMMAND_GO_SYSTEMSTACK && !state->s11) {
-    // asmcgocall on a thread without a g.
-    return go_unwind_systemstack_frame(state, state->sp);
-  }
-
   GoRuntimeOffsets *offs = &record->goOffsets;
   ErrorCode err          = go_validate_runtime_offsets(offs);
+  if (command == UNWIND_COMMAND_GO_CGOFRAME) {
+    if (!state->s11 || err != ERR_OK) {
+      // asmcgocall on a thread without a g, or in a process whose Go runtime
+      // offsets are not known. Without them the switch cannot be seen: the
+      // frame is taken at the stack pointer, which is wrong only at the last
+      // instruction of this part after a switch.
+      return go_unwind_systemstack_frame(state, state->sp);
+    }
+    command = UNWIND_COMMAND_GO_SYSTEMSTACK;
+  }
   if (err != ERR_OK) {
     return err;
   }
@@ -718,24 +724,26 @@ unwind_failure:
 // frame is at s2.
 //
 // s2 is not restored when the frames of the vDSO are unwound. It is used only
-// if it is an address in the stack of g, which must be a g of its m.
+// if it is an address in the stack of g. With the Go runtime offsets of the
+// process g must also be a g of its m. g.stack needs no offset: it is the first
+// field of g.
 static inline EBPF_INLINE ErrorCode
 go_unwind_vdsocall(PerCPURecord *record, UnwindState *state, u32 command)
 {
   GoRuntimeOffsets *offs = &record->goOffsets;
-  ErrorCode err          = go_validate_runtime_offsets(offs);
-  if (err != ERR_OK) {
-    return err;
-  }
-  GoRuntimeCtx ctx = {};
-  err              = go_load_g_ctx(offs, state, (u8 *)record->goUnwindScratch.buf, &ctx);
-  if (err != ERR_OK) {
-    return err;
+  u64 g                  = state->s11;
+  if (go_validate_runtime_offsets(offs) == ERR_OK) {
+    GoRuntimeCtx ctx = {};
+    ErrorCode err    = go_load_g_ctx(offs, state, (u8 *)record->goUnwindScratch.buf, &ctx);
+    if (err != ERR_OK) {
+      return err;
+    }
+    g = ctx.g;
   }
 
   // g.stack is the first field of g: its lo and hi.
   u64 stack[2];
-  if (bpf_probe_read_user(stack, sizeof(stack), (void *)ctx.g)) {
+  if (!g || bpf_probe_read_user(stack, sizeof(stack), (void *)g)) {
     DEBUG_PRINT("vdsocall: failed to read g.stack");
     return ERR_GO_RUNTIME_LOAD_FAILURE;
   }

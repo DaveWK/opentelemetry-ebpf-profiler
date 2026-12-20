@@ -431,6 +431,7 @@ const (
 	UnwindCommandGoMcall       int32 = 0x4008
 	UnwindCommandGoVdsocall    int32 = 0x4009
 	UnwindCommandGoVdsosetup   int32 = 0x400a
+	UnwindCommandGoCgoframe    int32 = 0x400b
 
 	UnwindDerefMask       int32 = 0x7
 	UnwindDerefMultiplier int32 = 0x8

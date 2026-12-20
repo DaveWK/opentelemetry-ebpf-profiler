@@ -590,14 +590,14 @@ static void test_systemstack_frame(void)
   poke(GC + G_SCHED_PC, 0x6fc00);
   st = leaf(0x6ff4e, G0_SP, 0, G0);
   RUN_SWITCH(
-    "asmcgocall at the g0 sp", UNWIND_COMMAND_GO_SYSTEMSTACK, st, 1, CGO_RA, FRAME_SP + 8, GC);
+    "asmcgocall at the g0 sp", UNWIND_COMMAND_GO_CGOFRAME, st, 1, CGO_RA, FRAME_SP + 8, GC);
   st = leaf(0x6ff40, FRAME_SP, 0, GC);
   RUN_SWITCH(
-    "asmcgocall in its frame", UNWIND_COMMAND_GO_SYSTEMSTACK, st, 1, CGO_RA, FRAME_SP + 8, GC);
+    "asmcgocall in its frame", UNWIND_COMMAND_GO_CGOFRAME, st, 1, CGO_RA, FRAME_SP + 8, GC);
   st = leaf(0x6ff26, FRAME_SP, 0, 0);
   RUN_SWITCH(
     "asmcgocall in its frame without a g",
-    UNWIND_COMMAND_GO_SYSTEMSTACK,
+    UNWIND_COMMAND_GO_CGOFRAME,
     st,
     1,
     CGO_RA,
@@ -613,7 +613,7 @@ static void test_systemstack_frame(void)
   st = leaf(0x6ff4e, ssp, 0, GS);
   RUN_SWITCH(
     "asmcgocall at the g0 label on gsignal",
-    UNWIND_COMMAND_GO_SYSTEMSTACK,
+    UNWIND_COMMAND_GO_CGOFRAME,
     st,
     1,
     CGO_RA,
@@ -624,6 +624,61 @@ static void test_systemstack_frame(void)
   RUN_SWITCH("mcall on gsignal", UNWIND_COMMAND_GO_MCALL, st, 1, CALLER, ssp, GS);
 }
 
+// A process whose Go runtime offsets are not known: Go support is disabled, or the
+// Go version is not supported.
+static void test_no_offsets(void)
+{
+  UnwindState st;
+
+  setup();
+  memset(&record.goOffsets, 0, sizeof(record.goOffsets));
+  poke(VDSO_FSP, VDSO_RA);
+  st    = leaf(0x71f48, VDSO_FSP, 0, GC);
+  st.s2 = 0x1234;
+  RUN_VDSO(
+    "vdso setup in the frame without Go offsets",
+    UNWIND_COMMAND_GO_VDSOSETUP,
+    st,
+    1,
+    VDSO_RA,
+    VDSO_FSP + 48,
+    GC);
+  st    = leaf(0x71f90, G0_SP - 24, 0, GC);
+  st.s2 = VDSO_FSP;
+  RUN_VDSO(
+    "vdsocall switched without Go offsets",
+    UNWIND_COMMAND_GO_VDSOCALL,
+    st,
+    1,
+    VDSO_RA,
+    VDSO_FSP + 48,
+    GC);
+  st    = leaf(0x71f90, G0_SP - 24, 0, GC);
+  st.s2 = G0_SP;
+  RUN_VDSO(
+    "vdsocall without Go offsets, s2 out of the stack", UNWIND_COMMAND_GO_VDSOCALL, st, 0, 0, 0, 0);
+  st    = leaf(0x71f90, G0_SP - 24, 0, 0);
+  st.s2 = VDSO_FSP;
+  RUN_VDSO("vdsocall without Go offsets, s11 zero", UNWIND_COMMAND_GO_VDSOCALL, st, 0, 0, 0, 0);
+
+  poke(FRAME_SP, CGO_RA);
+  st = leaf(0x6ff40, FRAME_SP, 0, GC);
+  RUN_SWITCH(
+    "asmcgocall in its frame without Go offsets",
+    UNWIND_COMMAND_GO_CGOFRAME,
+    st,
+    1,
+    CGO_RA,
+    FRAME_SP + 8,
+    GC);
+
+  // The switch of systemstack cannot be seen: the frame is not at the stack pointer.
+  poke(G0_SP, 0xbad000);
+  st = leaf(0x6fdf2, G0_SP, 0, G0);
+  RUN_SWITCH(
+    "systemstack switched without Go offsets", UNWIND_COMMAND_GO_SYSTEMSTACK, st, 0, 0, 0, 0);
+}
+
 int main(int argc, UNUSED char **argv)
 {
   verbose = argc > 1;
@@ -631,6 +686,7 @@ int main(int argc, UNUSED char **argv)
   test_asmcgocall();
   test_vdsocall();
   test_systemstack_frame();
+  test_no_offsets();
   rt_printf("%d of %d failed\n", failures, tests);
   return failures != 0;
 }

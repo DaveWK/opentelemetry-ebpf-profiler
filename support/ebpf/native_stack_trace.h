@@ -539,6 +539,7 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
       switch (command) {
       case UNWIND_COMMAND_GO_MORESTACK:
       case UNWIND_COMMAND_GO_MCALL:
+      case UNWIND_COMMAND_GO_CGOFRAME:
       case UNWIND_COMMAND_GO_SYSTEMSTACK:
         error = go_unwind_g0_switch(record, state, command);
         break;
