@@ -1,6 +1,7 @@
 package support
 
 import (
+	"runtime"
 	"testing"
 	"unsafe"
 
@@ -26,5 +27,19 @@ func TestSizeOfCGoStruct(t *testing.T) {
 			require.Equalf(t, tt.want, tt.input,
 				"unsafe.Sizeof(%v{}) = %v, want %v", tt.name, tt.input, tt.want)
 		})
+	}
+}
+
+func TestLoadCollectionSpecProgFlags(t *testing.T) {
+	coll, err := LoadCollectionSpec()
+	require.NoError(t, err)
+	require.NotEmpty(t, coll.Programs)
+
+	var want uint32
+	if runtime.GOARCH == "riscv64" {
+		want = bpfFAnyAlignment
+	}
+	for name, prog := range coll.Programs {
+		require.Equalf(t, want, prog.Flags, "unexpected load flags for %s", name)
 	}
 }
