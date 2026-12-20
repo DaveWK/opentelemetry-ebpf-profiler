@@ -543,7 +543,7 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
         error = go_unwind_g0_switch(record, state, command);
         break;
       case UNWIND_COMMAND_GO_ASMCGOCALL: error = go_unwind_asmcgocall(record, state); break;
-      case UNWIND_COMMAND_GO_VDSOCALL: error = go_unwind_vdsocall(state); break;
+      case UNWIND_COMMAND_GO_VDSOCALL: error = go_unwind_vdsocall(record, state); break;
       default: return ERR_UNREACHABLE;
       }
       if (error == ERR_OK) {

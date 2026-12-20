@@ -413,6 +413,23 @@ static inline EBPF_INLINE ErrorCode go_unwind_systemstack_frame(UnwindState *sta
   return ERR_OK;
 }
 
+// go_load_g_ctx reads the context of the g in s11 into ctx, as
+// go_runtime_load_ctx, and checks that the g is one of its m: m.g0, m.curg or
+// m.gsignal. The Go runtime keeps no other g in s11 in the code unwound here.
+static inline EBPF_INLINE ErrorCode
+go_load_g_ctx(GoRuntimeOffsets *offs, UnwindState *state, u8 *scratch, GoRuntimeCtx *ctx)
+{
+  ErrorCode err = go_runtime_load_ctx(offs, state, scratch, ctx);
+  if (err != ERR_OK) {
+    return err;
+  }
+  if (ctx->g != ctx->m_g0 && ctx->g != ctx->m_curg && ctx->g != ctx->m_gsignal) {
+    DEBUG_PRINT("go switch: s11 is not a g of its m");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+  return ERR_OK;
+}
+
 // go_unwind_g0_switch unwinds runtime.morestack, runtime.mcall and the part of
 // runtime.systemstack which has its frame.
 //
@@ -436,10 +453,14 @@ static inline EBPF_INLINE ErrorCode go_unwind_systemstack_frame(UnwindState *sta
 // frames are followed by those of another goroutine between the time the
 // scheduler sets m.curg and the time it switches to that goroutine.
 //
-// Before the switch mcall and morestack have no frame and their caller is
-// described by the link register. For morestack that is the caller of the
-// function whose prologue called it, with the link register t0: that function
-// is not reported then.
+// mcall and morestack have no frame. They save g.sched first, and while s11
+// is still the goroutine their caller is described by the link register. For
+// morestack that is the caller of the function whose prologue called it, with
+// the link register t0: that function is not reported then. Then they set s11
+// to g0, and call save_g, which overwrites the link register with an address
+// in their own code. From there on they are unwound from g.sched like after
+// the switch, if its sp is the stack pointer, or for mcall the stack pointer
+// is g0.sched.sp before the push.
 static inline EBPF_INLINE ErrorCode
 go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
 {
@@ -453,7 +474,7 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
   GoRuntimeCtx ctx = {};
 
   // s11 is the goroutine before the switch and the g0 after it. Both have the same m.
-  err = go_runtime_load_ctx(offs, state, scratch, &ctx);
+  err = go_load_g_ctx(offs, state, scratch, &ctx);
   if (err != ERR_OK) {
     return err;
   }
@@ -479,21 +500,23 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
       // The frame is on the stack which systemstack was called on.
       return go_unwind_systemstack_frame(state, sp);
     }
-    if (sp == g0_sp || state->lr_invalid || !state->lr) {
-      // mcall has loaded the g0 stack pointer and not pushed yet, or this is
-      // not the leaf frame: the link register does not describe the caller.
-      return ERR_GO_RUNTIME_LOAD_FAILURE;
+    if (ctx.g != ctx.m_g0) {
+      // mcall or morestack before s11 is set to g0: the link register is
+      // the caller if this is the leaf frame.
+      if (state->lr_invalid || !state->lr) {
+        return ERR_GO_RUNTIME_LOAD_FAILURE;
+      }
+      state->pc = state->lr;
+      unwinder_mark_nonleaf_frame(state);
+      return ERR_OK;
     }
-    state->pc = state->lr;
-    unwinder_mark_nonleaf_frame(state);
-    return ERR_OK;
   }
 
   if (!ctx.m_curg) {
     DEBUG_PRINT("go switch: m.curg is nil");
     return ERR_GO_RUNTIME_LOAD_FAILURE;
   }
-  if (command == UNWIND_COMMAND_GO_MCALL) {
+  if (switched && command == UNWIND_COMMAND_GO_MCALL) {
     u64 old_g = 0;
     if (bpf_probe_read_user(&old_g, sizeof(old_g), (void *)(sp + 8)) || old_g != ctx.m_curg) {
       DEBUG_PRINT("go switch: m.curg is not the g which called mcall");
@@ -522,17 +545,23 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
     return ERR_GO_RUNTIME_LOAD_FAILURE;
   }
 
-  sp     = *((u64 *)(scratch + sp_off));
-  u64 pc = *((u64 *)(scratch + pc_off));
-  u64 lr = *((u64 *)(scratch + lr_off));
-  if (!sp || !pc) {
+  u64 sched_sp = *((u64 *)(scratch + sp_off));
+  u64 pc       = *((u64 *)(scratch + pc_off));
+  u64 lr       = *((u64 *)(scratch + lr_off));
+  if (!sched_sp || !pc) {
     DEBUG_PRINT("go switch: gobuf not populated");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+  if (!switched && sp != sched_sp && sp != g0_sp) {
+    // mcall or morestack after s11 was set to g0, and g.sched is not the one
+    // they saved for this call.
+    DEBUG_PRINT("go switch: g.sched is not that of this call");
     return ERR_GO_RUNTIME_LOAD_FAILURE;
   }
 
   if (command == UNWIND_COMMAND_GO_SYSTEMSTACK) {
     // gobuf.pc is an address in runtime.systemstack_switch, and not a caller.
-    err = go_unwind_systemstack_frame(state, sp);
+    err = go_unwind_systemstack_frame(state, sched_sp);
     if (err == ERR_OK) {
       state->s11 = ctx.m_curg;
     }
@@ -540,7 +569,7 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
   }
 
   state->pc  = pc;
-  state->sp  = sp;
+  state->sp  = sched_sp;
   state->s11 = ctx.m_curg;
   unwinder_mark_nonleaf_frame(state);
   if (command == UNWIND_COMMAND_GO_MORESTACK) {
@@ -633,12 +662,23 @@ unwind_failure:
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/sys_linux_riscv64.s#L274-L348
 //
 // s2 is not restored when the frames of the vDSO are unwound. It is used only
-// if it is an address in the stack of g.
-static inline EBPF_INLINE ErrorCode go_unwind_vdsocall(UnwindState *state)
+// if it is an address in the stack of g, which must be a g of its m.
+static inline EBPF_INLINE ErrorCode go_unwind_vdsocall(PerCPURecord *record, UnwindState *state)
 {
+  GoRuntimeOffsets *offs = &record->goOffsets;
+  ErrorCode err          = go_validate_runtime_offsets(offs);
+  if (err != ERR_OK) {
+    return err;
+  }
+  GoRuntimeCtx ctx = {};
+  err              = go_load_g_ctx(offs, state, (u8 *)record->goUnwindScratch.buf, &ctx);
+  if (err != ERR_OK) {
+    return err;
+  }
+
   // g.stack is the first field of g: its lo and hi.
   u64 stack[2];
-  if (!state->s11 || bpf_probe_read_user(stack, sizeof(stack), (void *)state->s11)) {
+  if (bpf_probe_read_user(stack, sizeof(stack), (void *)ctx.g)) {
     DEBUG_PRINT("vdsocall: failed to read g.stack");
     return ERR_GO_RUNTIME_LOAD_FAILURE;
   }
