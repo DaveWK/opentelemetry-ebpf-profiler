@@ -789,6 +789,17 @@ func getFunctionUnwindInfo(sourceFile string, arch elf.Machine, useFP bool) *sdt
 			return &sdtypes.UnwindInfoStop
 		}
 		return nil
+	case "crosscall2":
+		if arch == elf.EM_RISCV {
+			// The entry of the calls from C code to Go code saves the return
+			// address in the middle of its frame of 232 bytes, and the C value
+			// of s0, which the unwinder cannot restore with it. The goroutine
+			// stack which runtime.cgocallback switches to is unwound to the Go
+			// code which called the C code.
+			// https://github.com/golang/go/blob/go1.26.0/src/runtime/cgo/asm_riscv64.s
+			return &sdtypes.UnwindInfoStop
+		}
+		return nil
 	case "runtime.mcall": // unsupported at this time
 		return &sdtypes.UnwindInfoStop
 	case "runtime.asmcgocall":

@@ -864,3 +864,17 @@ func TestParseGoPclntabSharedTable(t *testing.T) {
 	assert.Equal(t, int(ee.intervals.NumDeltas), numDeltas)
 	assert.LessOrEqual(t, uint64(numDeltas), uint64(textEnd-textStart)/2+uint64(numFuncs))
 }
+
+// TestFunctionUnwindInfoRiscv64 verifies the functions which end the stack only on
+// riscv64.
+func TestFunctionUnwindInfoRiscv64(t *testing.T) {
+	for _, name := range []string{"runtime.rt0_go", "crosscall2"} {
+		assert.Equal(t, &sdtypes.UnwindInfoStop,
+			getFunctionUnwindInfo(name, elf.EM_RISCV, false), name)
+		for _, arch := range []elf.Machine{elf.EM_X86_64, elf.EM_AARCH64} {
+			for _, useFP := range []bool{false, true} {
+				assert.Nil(t, getFunctionUnwindInfo(name, arch, useFP), name)
+			}
+		}
+	}
+}
