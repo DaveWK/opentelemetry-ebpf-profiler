@@ -7,12 +7,14 @@ import (
 	"debug/elf"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
+	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/testsupport"
 
 	"github.com/stretchr/testify/assert"
@@ -135,8 +137,40 @@ func TestParseGoPclntab(t *testing.T) {
 	}
 }
 
-// TestParseGoPclntabRiscv64 verifies that a riscv64 Go binary is accepted, but
-// yields no stack deltas as these are not implemented for riscv64.
+// TestRiscv64PclntabFunc verifies the stack deltas generated from the pcsp
+// table of a riscv64 function, with the PC quantum of Go 1.26 and later, and
+// with the one of the earlier Go versions.
+func TestRiscv64PclntabFunc(t *testing.T) {
+	// The frame of 32 bytes is set up after the stack check and the store of
+	// LR, which are four PC quanta, and it is removed before the return.
+	data := []byte{
+		0x02, 0x04, // 0 for 4 quanta
+		0x40, 0x12, // 32 for 18 quanta
+		0x3f, 0x01, // 0 for 1 quantum
+		0x00,
+	}
+	frame := sdtypes.UnwindInfo{
+		BaseReg:    support.UnwindRegSp,
+		Param:      32,
+		AuxBaseReg: support.UnwindRegSp,
+		AuxParam:   0,
+	}
+
+	for _, quantum := range []uint8{2, 4} {
+		p, ok := newPcval(data, 0, quantum)
+		require.True(t, ok)
+		bb := sdtypes.BasicBlock{}
+		require.NoError(t, parseRiscv64pclntabFunc(&bb, p, strategyDeltasWithFrame))
+		assert.Equal(t, sdtypes.StackDeltaArray{
+			{Offset: 0, Info: sdtypes.UnwindInfoLR},
+			{Offset: 4 * uint32(quantum), Info: frame},
+			{Offset: 22 * uint32(quantum), Info: sdtypes.UnwindInfoLR},
+		}, bb.Deltas, "quantum %d", quantum)
+	}
+}
+
+// TestParseGoPclntabRiscv64 verifies the stack deltas of a riscv64 Go binary,
+// which has no frame pointers.
 func TestParseGoPclntabRiscv64(t *testing.T) {
 	testsupport.RequireGeneratedTestFile(t, "testdata/helloworld.riscv64")
 	ef, err := pfelf.Open("testdata/helloworld.riscv64")
@@ -151,7 +185,104 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 	}
 	err = ee.parseGoPclntab()
 	require.NoError(t, err)
-	assert.Empty(t, ee.intervals.Blocks)
+
+	g, err := NewGopclntab(ef)
+	require.NoError(t, err)
+	defer g.Close()
+	// Go 1.26 and later generate compressed instructions.
+	assert.Contains(t, []uint8{2, 4}, g.quantum)
+
+	// deltas returns the stack deltas of the function.
+	deltas := func(name string) []sdtypes.UnwindInfo {
+		sym, err := g.LookupSymbol(libpf.SymbolName(name))
+		require.NoError(t, err, name)
+		start, end := uint64(sym.Address), uint64(sym.Address)+sym.Size
+		var infos []sdtypes.UnwindInfo
+		for addr := start; addr < end; {
+			bb := ee.intervals.Find(addr)
+			require.NotNilf(t, bb, "%s at %#x", name, addr)
+			for i, delta := range bb.Deltas {
+				deltaStart := bb.Start + uint64(delta.Offset)
+				deltaEnd := bb.End
+				if i+1 < len(bb.Deltas) {
+					deltaEnd = bb.Start + uint64(bb.Deltas[i+1].Offset)
+				}
+				if deltaEnd > start && deltaStart < end {
+					infos = append(infos, delta.Info)
+				}
+			}
+			addr = bb.End
+		}
+		return infos
+	}
+
+	// A function with a frame: LR is valid until the frame is set up, and
+	// after it is removed. The return address is at the top-of-stack between.
+	// The call to runtime.morestack_noctxt follows the return.
+	mainFunc := deltas("main.main")
+	require.GreaterOrEqual(t, len(mainFunc), 3)
+	assert.Equal(t, sdtypes.UnwindInfoLR, mainFunc[0])
+	assert.Equal(t, uint8(support.UnwindRegSp), mainFunc[1].BaseReg)
+	assert.Positive(t, mainFunc[1].Param)
+	assert.Zero(t, mainFunc[1].Param%8)
+	assert.Equal(t, uint8(support.UnwindRegSp), mainFunc[1].AuxBaseReg)
+	assert.Zero(t, mainFunc[1].AuxParam)
+	assert.Equal(t, sdtypes.UnwindInfoLR, mainFunc[len(mainFunc)-1])
+
+	// A leaf function without a frame.
+	assert.Equal(t, []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR}, deltas("runtime.memequal"))
+
+	// The call trampolines of the linker have no pcsp table, and no frame.
+	for i := 0; i < g.numFuncs; i++ {
+		_, funcOff := g.getFuncMapEntry(i)
+		_, fun := g.getFunc(funcOff)
+		require.NotNil(t, fun)
+		name := getString(g.funcnametab, int(fun.nameOff))
+		if strings.Contains(name, "-tramp") {
+			assert.Zero(t, fun.pcspOff, name)
+			assert.Equal(t, []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR}, deltas(name), name)
+		}
+	}
+
+	// The functions which end a stack, or which switch to another stack and
+	// cannot be unwound without frame pointers.
+	for _, name := range []string{
+		"runtime.goexit", "runtime.mstart", "runtime.mcall", "runtime.morestack",
+		"runtime.asmcgocall", "runtime.systemstack",
+	} {
+		assert.Equal(t, []sdtypes.UnwindInfo{sdtypes.UnwindInfoStop}, deltas(name), name)
+	}
+
+	// No function uses the frame pointer.
+	for _, bb := range ee.intervals.Blocks {
+		for _, delta := range bb.Deltas {
+			require.NotEqual(t, sdtypes.UnwindInfoFramePointer, delta.Info)
+			require.NotEqual(t, uint8(support.UnwindRegFp), delta.Info.BaseReg)
+		}
+	}
+}
+
+// TestSearchGoPclntabRiscv64 verifies that the pclntab of a riscv64 Go binary
+// is found by its header.
+func TestSearchGoPclntabRiscv64(t *testing.T) {
+	testsupport.RequireGeneratedTestFile(t, "testdata/helloworld.riscv64")
+	ef, err := pfelf.Open("testdata/helloworld.riscv64")
+	require.NoError(t, err)
+	defer ef.Close()
+
+	section := ef.Section(".gopclntab")
+	require.NotNil(t, section)
+
+	data, offset, err := searchGoPclntab(ef)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	assert.Equal(t, int64(section.Offset), offset)
+
+	// The signatures differ by the PC quantum.
+	assert.Equal(t, [][]byte{
+		{0xff, 0xff, 0xff, 0x00, 0x00, 0x02, 0x08},
+		{0xff, 0xff, 0xff, 0x00, 0x00, 0x04, 0x08},
+	}, pclntabHeaderSignatures(elf.EM_RISCV))
 }
 
 func TestTextStart(t *testing.T) {

@@ -144,16 +144,21 @@ func pclntabHeaderSize() int {
 	return int(unsafe.Sizeof(pclntabHeader{}))
 }
 
-// pclntabHeaderSignature returns a byte slice that can be
+// pclntabHeaderSignatures returns the byte slices that can be
 // used to verify if some bytes represent a valid pclntab header.
-func pclntabHeaderSignature(arch elf.Machine) []byte {
-	var quantum byte
+func pclntabHeaderSignatures(arch elf.Machine) [][]byte {
+	var quantums []byte
 
 	switch arch {
 	case elf.EM_X86_64:
-		quantum = 0x1
+		quantums = []byte{0x1}
 	case elf.EM_AARCH64:
-		quantum = 0x4
+		quantums = []byte{0x4}
+	case elf.EM_RISCV:
+		// Go 1.26 and later generate compressed instructions.
+		// https://github.com/golang/go/blob/go1.26.0/src/cmd/internal/sys/arch.go#L239
+		// https://github.com/golang/go/blob/go1.25.0/src/cmd/internal/sys/arch.go#L238
+		quantums = []byte{0x2, 0x4}
 	}
 
 	//  - the first byte is ignored and not included in this signature
@@ -161,9 +166,13 @@ func pclntabHeaderSignature(arch elf.Machine) []byte {
 	//  - next three bytes are 0xff (shared on magicGo1_XX)
 	//  - pad is zero (two bytes)
 	//  - quantum depends on the architecture
-	//  - ptrSize is 8 for 64 bit systems (arm64 and amd64)
+	//  - ptrSize is 8 for 64 bit systems (arm64, amd64 and riscv64)
 
-	return []byte{0xff, 0xff, 0xff, 0x00, 0x00, quantum, 0x08}
+	signatures := make([][]byte, 0, len(quantums))
+	for _, quantum := range quantums {
+		signatures = append(signatures, []byte{0xff, 0xff, 0xff, 0x00, 0x00, quantum, 0x08})
+	}
+	return signatures
 }
 
 // newPcval returns the pcval table in data, positioned on its first entry.
@@ -264,7 +273,7 @@ func searchGoPclntab(ef *pfelf.File) ([]byte, int64, error) {
 	// So the only thing that works for ELF files inside core dump files is to use
 	// a heuristic to find the .gopclntab from the RO data segment based on its header.
 
-	signature := pclntabHeaderSignature(ef.Machine)
+	signatures := pclntabHeaderSignatures(ef.Machine)
 
 	for i := range ef.Progs {
 		p := &ef.Progs[i]
@@ -285,21 +294,23 @@ func searchGoPclntab(ef *pfelf.File) ([]byte, int64, error) {
 			return nil, 0, err
 		}
 
-		for i := 1; i < len(data)-pclntabHeaderSize(); i += 8 {
-			// Search for something looking like a valid pclntabHeader header
-			// Ignore the first byte on bytes.Index (differs on magicGo1_XXX)
-			n := bytes.Index(data[i:], signature)
-			if n < 0 {
-				break
-			}
-			i += n - 1
+		for _, signature := range signatures {
+			for i := 1; i < len(data)-pclntabHeaderSize(); i += 8 {
+				// Search for something looking like a valid pclntabHeader header
+				// Ignore the first byte on bytes.Index (differs on magicGo1_XXX)
+				n := bytes.Index(data[i:], signature)
+				if n < 0 {
+					break
+				}
+				i += n - 1
 
-			// Check the 'magic' against supported list, and if valid, use this
-			// location as the .gopclntab base. Otherwise, continue just search
-			// for next candidate location.
-			hdr := (*pclntabHeader)(unsafe.Pointer(&data[i]))
-			if goMagicToVersion(hdr.magic) != goInvalid {
-				return data[i:], int64(p.Off) + int64(i), nil
+				// Check the 'magic' against supported list, and if valid, use this
+				// location as the .gopclntab base. Otherwise, continue just search
+				// for next candidate location.
+				hdr := (*pclntabHeader)(unsafe.Pointer(&data[i]))
+				if goMagicToVersion(hdr.magic) != goInvalid {
+					return data[i:], int64(p.Off) + int64(i), nil
+				}
 			}
 		}
 	}
@@ -801,6 +812,30 @@ func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
 	return nil
 }
 
+// parseRiscv64pclntabFunc extracts interval information from RISC-V based pclntabFunc.
+func parseRiscv64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, _ strategy) error {
+	for ok := true; ok; ok = p.step() {
+		var info sdtypes.UnwindInfo
+		if p.val == 0 {
+			// Return instruction, function prologue or leaf function body: unwind via LR.
+			info = sdtypes.UnwindInfoLR
+		} else {
+			// The prologue stores LR to the top-of-stack as it sets up the frame,
+			// and the epilogue loads it from there before it removes the frame.
+			// https://github.com/golang/go/blob/go1.26.0/src/cmd/internal/obj/riscv/obj.go#L530
+			info = sdtypes.UnwindInfo{
+				BaseReg:    support.UnwindRegSp,
+				Param:      p.val,
+				AuxBaseReg: support.UnwindRegSp,
+				AuxParam:   0,
+			}
+		}
+		bb.Deltas.Add(uint32(p.pcStart), info)
+	}
+
+	return nil
+}
+
 func resolveCUStrategies(r libpf.ViewAtReader, g *Gopclntab,
 	getSourceFileStrategy func(sourceFile string) strategy) (map[int]strategy, error) {
 	rdr := pfbufio.Reader{}
@@ -856,11 +891,6 @@ func resolveFunctionUnwindInfo(r libpf.ViewAtReader, g *Gopclntab, arch elf.Mach
 // Parse Golang .gopclntab spdelta tables and try to produce minified intervals
 // by using large frame pointer ranges when possible
 func (ee *elfExtractor) parseGoPclntab() error {
-	if ee.file.Machine == elf.EM_RISCV {
-		// The pclntab based unwind rules are not implemented for riscv64.
-		return nil
-	}
-
 	g, err := NewGopclntab(ee.file)
 	if errors.Is(err, errNoPclntab) {
 		return nil
@@ -910,6 +940,13 @@ func (ee *elfExtractor) parseGoPclntab() error {
 				useFP = false
 			}
 		}
+	case elf.EM_RISCV:
+		parsePclntab = parseRiscv64pclntabFunc
+		// Go does not maintain frame pointers on riscv64: s0 is a general
+		// purpose register. All functions need their stack deltas.
+		// https://github.com/golang/go/blob/go1.26.0/src/runtime/runtime2.go#L1505
+		defaultStrategy = strategyDeltasWithFrame
+		useFP = false
 	default:
 		return fmt.Errorf("unsupported ELF architecture (%x)", arch)
 	}
@@ -963,6 +1000,13 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		}
 
 		if fun.pcspOff == 0 {
+			if arch == elf.EM_RISCV {
+				// The call trampolines of the linker have no PCSP info. They
+				// jump with a temporary register and have no frame.
+				// https://github.com/golang/go/blob/go1.26.0/src/cmd/link/internal/riscv64/asm.go#L770
+				bb.Deltas.Add(0, sdtypes.UnwindInfoLR)
+				ee.intervals.Add(bb)
+			}
 			// Some functions don't have PCSP info: skip them.
 			continue
 		}
