@@ -24,6 +24,8 @@ static inline EBPF_INLINE u64 usdt_probe_pc(struct pt_regs *ctx)
   return ctx->ip;
 #elif defined(__aarch64__)
   return ctx->pc;
+#elif defined(__riscv)
+  return ctx->epc;
 #else
   #error "Unsupported architecture for USDT argument decoding"
 #endif

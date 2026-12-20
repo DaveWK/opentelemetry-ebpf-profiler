@@ -54,6 +54,13 @@ int tracepoint__sys_exit_prctl(void *ctx)
   u64 addr     = regs.regs[2];
   u64 len      = regs.regs[3];
   u64 name_ptr = regs.regs[4];
+#elif defined(__riscv)
+  // At exit a0 holds the return value, arg1 is preserved in orig_a0.
+  u64 option   = regs.orig_a0;
+  u64 arg2     = regs.a1;
+  u64 addr     = regs.a2;
+  u64 len      = regs.a3;
+  u64 name_ptr = regs.a4;
 #else
   #error unsupported architecture
 #endif

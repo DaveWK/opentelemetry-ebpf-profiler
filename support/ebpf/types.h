@@ -765,8 +765,8 @@ typedef struct UnwindState {
   // Consider calling unwinder_mark_nonleaf_frame rather than setting this directly.
   bool return_address;
 
-#if defined(__aarch64__)
-  // On aarch64, whether to forbid LR-based unwinding.
+#if defined(__aarch64__) || defined(__riscv)
+  // On aarch64 and riscv64, whether to forbid LR-based unwinding.
   // LR unwinding is only allowed for leaf user-mode frames. Frames making a syscall
   // are also considered leaf frames for this purpose, because LR is preserved across
   // syscalls.
@@ -944,6 +944,8 @@ typedef struct PerCPURecord {
     u64 rt_regs[18];
 #elif defined(__aarch64__)
     u64 rt_regs[34];
+#elif defined(__riscv)
+    u64 rt_regs[32];
 #endif
   };
   // Mask to indicate which unwinders are complete
@@ -1198,6 +1200,11 @@ typedef struct PIDPageMappingInfo {
 #define PSR_MODE32_BIT 0x00000010
 #define PSR_MODE_MASK  0x0000000f
 #define PSR_MODE_EL0t  0x00000000
+
+// Avoid including all of arch/riscv/include/asm/csr.h by copying the
+// actually used values.
+#define SR_SPP      0x00000100
+#define EXC_SYSCALL 8
 
 // ThreadContextProcInfo is a container for the data needed to locate the
 // thread context TLS variable of a process.

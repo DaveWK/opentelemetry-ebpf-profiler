@@ -535,15 +535,15 @@ static inline EBPF_INLINE void unwinder_mark_done(PerCPURecord *record, int unwi
 // stack, though not the leaf for the entire logical stack) *are*
 // considered leaf frames in this sense.
 //
-// On both x86 and aarch64, this means we need to subtract 1 from
+// On all architectures, this means we need to subtract 1 from
 // the address during later processing.
 //
-// Additionally, on aarch64, this means that we will not trust the current value of
-// `lr` to be the return address for this frame.
+// Additionally, on aarch64 and riscv64, this means that we will not trust the
+// current value of `lr` to be the return address for this frame.
 static inline EBPF_INLINE void unwinder_mark_nonleaf_frame(UnwindState *state)
 {
   state->return_address = true;
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
   state->lr_invalid = true;
 #endif
 }
@@ -581,6 +581,10 @@ static inline EBPF_INLINE bool unwinder_unwind_frame_pointer_regs(UnwindState *s
   // the frame pointer. Only return address, and previous FP are pushed
   // to the stack when the frame pointer is set from the stack pointer.
   state->sp = fp + 2 * sizeof(u64);
+#elif defined(__riscv)
+  // On riscv64 the frame pointer holds the CFA, which is the value of sp
+  // in the caller. The frame record is stored just below it.
+  state->sp = fp;
 #else
   // Make no assumption about SP relation to FP. This is true on aarch64.
   // SP can still restore by the unwinder when frame pointer based unwinder
@@ -602,7 +606,13 @@ static inline EBPF_INLINE bool unwinder_unwind_frame_pointer(UnwindState *state)
 {
   u64 regs[2];
 
-  if (bpf_probe_read_user(regs, sizeof(regs), (void *)state->fp)) {
+#if defined(__riscv)
+  // The frame record with the caller's FP and the RA is just below FP.
+  u64 frame = state->fp - sizeof(regs);
+#else
+  u64 frame = state->fp;
+#endif
+  if (bpf_probe_read_user(regs, sizeof(regs), (void *)frame)) {
     return false;
   }
   return unwinder_unwind_frame_pointer_regs(state, regs);
@@ -1083,6 +1093,21 @@ copy_state_regs(UnwindState *state, struct pt_regs *regs, bool interrupted_kerne
   // regardless of whether we are in a syscall.
   state->return_address = interrupted_kernelmode && regs->syscallno != -1;
   state->lr_invalid     = false;
+#elif defined(__riscv)
+  state->pc = regs->epc;
+  state->sp = regs->sp;
+  state->fp = regs->s0;
+  state->lr = regs->ra;
+
+  // Treat syscalls as return addresses, but not IRQ handling, page faults, etc..
+  // The syscall entry advances epc past the ecall instruction.
+  // https://github.com/torvalds/linux/blob/v6.12/arch/riscv/kernel/traps.c#L315-L322
+  //
+  // Note: We do not use `unwinder_mark_nonleaf_frame` here,
+  // because the frame is a leaf frame from the perspective of the user stack,
+  // regardless of whether we are in a syscall.
+  state->return_address = interrupted_kernelmode && regs->cause == EXC_SYSCALL;
+  state->lr_invalid     = false;
 #endif
 
   return ERR_OK;
@@ -1120,8 +1145,30 @@ static inline EBPF_INLINE bool ptregs_is_usermode(struct pt_regs *regs)
     return false;
   }
   return true;
+  #elif defined(__riscv)
+  // Check that the trap was taken from user mode. Kernel threads have the
+  // previous privilege set to supervisor mode.
+  if (regs->status & SR_SPP) {
+    return false;
+  }
+  return true;
   #else
     #error add support for new architecture
+  #endif
+}
+
+// Determine whether the pt_regs given as the program context are from
+// user-mode register context.
+static inline EBPF_INLINE bool ctx_is_usermode(struct pt_regs *ctx)
+{
+  #if defined(__riscv)
+  // The status CSR is not available from the context: perf events expose only
+  // the registers of struct user_regs_struct, and ftrace based probes provide
+  // partially filled registers. The kernel resides in the upper half of the
+  // address space, so check the PC instead.
+  return (s64)ctx->epc >= 0;
+  #else
+  return ptregs_is_usermode(ctx);
   #endif
 }
 
@@ -1135,7 +1182,7 @@ static inline EBPF_INLINE ErrorCode get_usermode_regs(struct pt_regs *ctx, Unwin
 {
   ErrorCode error;
 
-  if (!ptregs_is_usermode(ctx)) {
+  if (!ctx_is_usermode(ctx)) {
     // Use the current task's entry pt_regs
     struct task_struct *task = (struct task_struct *)bpf_get_current_task();
     u64 ptregs_addr          = get_task_pt_regs(task);
