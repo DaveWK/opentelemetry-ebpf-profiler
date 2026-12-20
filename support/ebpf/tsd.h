@@ -123,6 +123,13 @@ static inline EBPF_INLINE int tsd_get_base(void **tsd_base)
 #ifdef TESTING_COREDUMP
   *tsd_base = (void *)__cgo_ctx->tp_base;
   return 0;
+#elif defined(__riscv)
+  // struct task_struct has no thread pointer on riscv64: tp is saved only in
+  // the struct pt_regs of the entry stack, and reading it from there is not
+  // implemented. tpbase_offset is not set.
+  (void)tsd_base;
+  increment_metric(metricID_UnwindErrBadTPBaseAddr);
+  return -1;
 #else
   struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 
