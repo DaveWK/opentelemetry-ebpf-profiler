@@ -243,10 +243,12 @@ func parseBTF(vars *SysConfigVars, needTPBase, needProcessStartTime bool,
 	}
 	vars.task_stack_offset = uint32(stackOffset)
 
-	if fieldSpec := getTSDBaseFieldSpec(); needTPBase && fieldSpec != "" {
-		tpbaseOffset, err := calculateFieldOffset(taskStruct, fieldSpec)
-		if err == nil {
-			vars.tpbase_offset = uint64(tpbaseOffset)
+	if needTPBase {
+		if fieldSpec := getTSDBaseFieldSpec(); fieldSpec != "" {
+			tpbaseOffset, err := calculateFieldOffset(taskStruct, fieldSpec)
+			if err == nil {
+				vars.tpbase_offset = uint64(tpbaseOffset)
+			}
 		}
 	}
 
