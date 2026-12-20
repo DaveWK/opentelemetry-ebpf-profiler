@@ -443,14 +443,22 @@ static void test_asmcgocall(void)
   poke(G0_SP - 8, STK_HI - (FRAME_SP - 0x200));
   poke(FRAME_SP - 0x200, 0x999990);
   st = leaf(0x6ff50, G0_SP - 16, 0, G0);
-  RUN_CGO("asmcgocall switched, stale slots of another depth", st, 0, 0, 0, 0);
+  RUN_CGO("asmcgocall switched, stale slots of another depth", st, 1, CGO_RA, FRAME_SP + 8, GC);
 
   // The words are not stored yet, and the slots are empty.
   setup();
   poke(GC + G_SCHED_SP, FRAME_SP);
   poke(FRAME_SP, CGO_RA);
   st = leaf(0x6ff50, G0_SP - 16, 0, G0);
-  RUN_CGO("asmcgocall switched, empty slots", st, 0, 0, 0, 0);
+  RUN_CGO("asmcgocall switched, empty slots", st, 1, CGO_RA, FRAME_SP + 8, GC);
+  // The same without m.curg, which the runtime does not do.
+  poke(M + M_CURG, 0);
+  st = leaf(0x6ff50, G0_SP - 16, 0, G0);
+  RUN_CGO("asmcgocall switched, empty slots, no m.curg", st, 0, 0, 0, 0);
+  // On g0 without a switch, the stack pointer below g0.sched.sp.
+  poke(M + M_CURG, GC);
+  st = leaf(0x6ff50, G0_SP - 0x100, 0, G0);
+  RUN_CGO("asmcgocall on g0, empty slots", st, 0, 0, 0, 0);
 
   // Not switched, on g0: the words are right below the frame.
   setup();

@@ -610,7 +610,11 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
 // earlier call. They are used only if they give the frame of this call: right
 // above them if the stacks were not switched, and else, as only m.curg
 // switches, the stack pointer which gosave_systemstack_switch saved in its
-// g.sched.
+// g.sched. If they do not, the stacks were switched if s11 is g0 and the
+// stack pointer is 16 bytes below g0.sched.sp, and the frame is the one in
+// g.sched of m.curg. Without a switch the stack pointer is lower on g0: the
+// frame of asmcgocall is below the arguments its caller passes on the stack,
+// and that caller runs below g0.sched.sp.
 //
 // After the C function returned, asmcgocall loads the stack pointer of its
 // frame before it removes the frame. On a goroutine, which is in s11 again
@@ -679,17 +683,31 @@ static inline EBPF_INLINE ErrorCode go_unwind_asmcgocall(PerCPURecord *record, U
   goto frame;
 
 restored:
-  // The stack pointer may be the frame again, on the stack of m.curg.
   state->s11 = g_register;
-  if (go_load_g_ctx(offs, state, scratch, &ctx) != ERR_OK || ctx.g != ctx.m_curg) {
+  if (go_load_g_ctx(offs, state, scratch, &ctx) != ERR_OK) {
     goto unwind_failure;
   }
+  if (ctx.g == ctx.m_curg) {
+    // The stack pointer may be the frame again, on the stack of m.curg.
+    if (
+      bpf_probe_read_user(&sched_sp, sizeof(sched_sp), (void *)(ctx.g + offs->sched_sp_off)) ||
+      sched_sp != state->sp) {
+      goto unwind_failure;
+    }
+    sp = state->sp;
+    goto frame;
+  }
+  // Switched to the g0 stack, and the words are not stored yet.
+  u64 g0_sp;
   if (
-    bpf_probe_read_user(&sched_sp, sizeof(sched_sp), (void *)(ctx.g + offs->sched_sp_off)) ||
-    sched_sp != state->sp) {
+    ctx.g != ctx.m_g0 || !ctx.m_curg ||
+    bpf_probe_read_user(&g0_sp, sizeof(g0_sp), (void *)(ctx.g + offs->sched_sp_off)) ||
+    state->sp + 2 * sizeof(u64) != g0_sp ||
+    bpf_probe_read_user(&sp, sizeof(sp), (void *)(ctx.m_curg + offs->sched_sp_off)) || !sp) {
+    DEBUG_PRINT("asmcgocall: not switched, or the frame is not known");
     goto unwind_failure;
   }
-  sp = state->sp;
+  state->s11 = ctx.m_curg;
 
 frame:
   if (bpf_probe_read_user(&pc, sizeof(pc), (void *)sp) || !pc) {
