@@ -1166,6 +1166,11 @@ static inline EBPF_INLINE bool ctx_is_usermode(struct pt_regs *ctx)
   // the registers of struct user_regs_struct, and ftrace based probes provide
   // partially filled registers. The kernel resides in the upper half of the
   // address space, so check the PC instead.
+  //
+  // This check has known limits. EFI runtime service code runs in supervisor
+  // mode at addresses in the lower half, and is classed as user mode here. A
+  // kernel without MMU runs at addresses in the lower half: this check is
+  // wrong for it.
   return (s64)ctx->epc >= 0;
   #else
   return ptregs_is_usermode(ctx);
