@@ -1137,12 +1137,26 @@ copy_state_regs(UnwindState *state, struct pt_regs *regs, bool interrupted_kerne
   // Treat syscalls as return addresses, but not IRQ handling, page faults, etc..
   // The syscall entry advances epc past the ecall instruction.
   // https://github.com/torvalds/linux/blob/v6.12/arch/riscv/kernel/traps.c#L315-L322
+  // Some syscalls set epc to another address before they return, while cause
+  // is still EXC_SYSCALL: rt_sigreturn restores the interrupted context first
+  // and sets cause to -1 only after it restored the rest of the signal frame,
+  // and execve sets epc to the entry point of the new program.
+  // https://github.com/torvalds/linux/blob/v6.12/arch/riscv/kernel/signal.c#L231-L260
+  // So epc is a return address only if the instruction before it is ecall.
+  // ecall has no compressed form: it is the 4 bytes before epc at any alignment.
+  // If they cannot be read, epc is taken as the address of the instruction.
   //
   // Note: We do not use `unwinder_mark_nonleaf_frame` here,
   // because the frame is a leaf frame from the perspective of the user stack,
   // regardless of whether we are in a syscall.
-  state->return_address = interrupted_kernelmode && regs->cause == EXC_SYSCALL;
-  state->lr_invalid     = false;
+  state->return_address = false;
+  if (interrupted_kernelmode && regs->cause == EXC_SYSCALL) {
+    u32 insn = 0;
+    if (!bpf_probe_read_user(&insn, sizeof(insn), (void *)(regs->epc - 4))) {
+      state->return_address = insn == INSN_ECALL;
+    }
+  }
+  state->lr_invalid = false;
 #endif
 
   return ERR_OK;

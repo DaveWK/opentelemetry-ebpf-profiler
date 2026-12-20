@@ -1242,6 +1242,8 @@ typedef struct PIDPageMappingInfo {
 // actually used values.
 #define SR_SPP      0x00000100
 #define EXC_SYSCALL 8
+// The encoding of the ecall instruction.
+#define INSN_ECALL  0x00000073
 
 // ThreadContextProcInfo is a container for the data needed to locate the
 // thread context TLS variable of a process.

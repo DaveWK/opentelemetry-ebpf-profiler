@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Tests of the riscv64 code of the eBPF unwinder which follows the stack switches of
-// the Go runtime (go_runtime.h). The eBPF C is built for riscv64 in the test mode of
+// the Go runtime (go_runtime.h), and which takes the leaf frame of a task in a
+// system call (tracemgmt.h). The eBPF C is built for riscv64 in the test mode of
 // tools/coredump, without a C library, and run by TestRiscv64EBPFUnwinders in
 // support/rv64unwind_test.go. Each case prints a line which starts with PASS or FAIL.
 // With any argument the debug output of the eBPF code is printed as well.
 //
 // User memory is a set of mock regions laid out as the Go 1.27 runtime lays out g and
 // m on riscv64. The program counters are those of the runtime functions in a Go 1.27
-// program, which only name the instruction a case is at: the code is not read.
+// program, which only name the instruction a case is at: the code of the Go runtime
+// is not read.
 
 #define TESTING_COREDUMP
 #include "types.h"
@@ -746,6 +748,50 @@ static void test_no_offsets(void)
     "systemstack switched without Go offsets", UNWIND_COMMAND_GO_SYSTEMSTACK, st, 0, 0, 0, 0);
 }
 
+#define TEXT 0x700000UL // program code
+
+static void expect_return_address(const char *name, u64 epc, u64 cause, bool kernelmode, bool want)
+{
+  struct pt_regs regs = {};
+  regs.epc            = epc;
+  regs.sp             = USER_SP;
+  regs.cause          = cause;
+  UnwindState st      = {};
+  ErrorCode err       = copy_state_regs(&st, &regs, kernelmode);
+  bool pass           = err == ERR_OK && st.pc == epc && st.return_address == want;
+  tests++;
+  failures += !pass;
+  rt_printf(
+    "%s %s: err %d pc %#lx return address %d (want %d)\n",
+    pass ? "PASS" : "FAIL",
+    name,
+    (int)err,
+    (unsigned long)st.pc,
+    st.return_address,
+    want);
+}
+
+// The leaf frame of the user registers of a task in the kernel.
+static void test_syscall_return_address(void)
+{
+  const u32 ecall = 0x00000073, add = 0x00a50533; // add a0, a0, a0
+
+  setup();
+  region(TEXT, 0x100);
+  poke_bytes(TEXT + 0x10, &ecall, sizeof(ecall));
+  poke_bytes(TEXT + 0x22, &ecall, sizeof(ecall));
+  poke_bytes(TEXT + 0x3c, &add, sizeof(add));
+  expect_return_address("syscall after ecall", TEXT + 0x14, EXC_SYSCALL, true, true);
+  expect_return_address(
+    "syscall after ecall at a 2-byte aligned address", TEXT + 0x26, EXC_SYSCALL, true, true);
+  // rt_sigreturn has restored the interrupted context, and not yet set cause to -1.
+  expect_return_address(
+    "syscall which restored another context", TEXT + 0x40, EXC_SYSCALL, true, false);
+  expect_return_address("syscall with no code before epc", TEXT, EXC_SYSCALL, true, false);
+  expect_return_address("interrupt after ecall", TEXT + 0x14, 0x8000000000000005UL, true, false);
+  expect_return_address("user mode after ecall", TEXT + 0x14, EXC_SYSCALL, false, false);
+}
+
 int main(int argc, UNUSED char **argv)
 {
   verbose = argc > 1;
@@ -754,6 +800,7 @@ int main(int argc, UNUSED char **argv)
   test_vdsocall();
   test_systemstack_frame();
   test_no_offsets();
+  test_syscall_return_address();
   rt_printf("%d of %d failed\n", failures, tests);
   return failures != 0;
 }
