@@ -47,7 +47,11 @@ var UnwindInfoGoMorestack = UnwindInfo{Flags: support.UnwindFlagCommand,
 	Param: support.UnwindCommandGoMorestack,
 }
 
-// UnwindInfoLR contains the description to unwind ARM64 function without a frame (LR only)
+// UnwindInfoLR contains the description to unwind ARM64 function without a frame (LR only).
+// It is also used for RISC-V, where the AuxParam of the link register rule is the CFA
+// offset of the saved frame pointer: with zero, as here, the frame pointer is not changed.
+// A frame pointer which is saved at the CFA itself can thus not be expressed. See the
+// UnwindInfo of support/ebpf/types.h for the frame pointer rules of RISC-V.
 var UnwindInfoLR = UnwindInfo{
 	BaseReg:    support.UnwindRegSp,
 	AuxBaseReg: support.UnwindRegLr,

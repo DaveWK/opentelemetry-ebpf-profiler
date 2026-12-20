@@ -975,6 +975,17 @@ typedef struct UnwindInfo {
   s32 auxParam;   // parameter for the FP expression
 } UnwindInfo;
 
+// On riscv64 the meaning of 'auxParam' depends on 'auxBaseReg':
+//  - UNWIND_REG_LR: RA is in the link register. A non-zero 'auxParam' is the CFA
+//    offset of the saved FP (s0), which is read from there. With zero FP is not
+//    changed, so an FP saved at the CFA itself cannot be expressed.
+//  - otherwise 'auxParam' locates the saved RA. With UNWIND_FLAG_FRAME the saved
+//    FP is read from the slot just below it. An FP which is saved elsewhere on the
+//    stack, which is in another register, or which needs an expression cannot be
+//    expressed: FP is not changed, and it is stale for the frames unwound next.
+// A failed read of the saved FP is counted as metricID_UnwindNativeErrPCRead, as
+// a failed read of the saved RA is.
+
 // UNWIND_REF_* values are used for 'baseReg' and auxBaseReg'.
 // This must be in sync with the registers struct in struct UnwindState.
 #define UNWIND_REG_INVALID 0
