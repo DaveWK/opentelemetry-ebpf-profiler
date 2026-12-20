@@ -33,6 +33,7 @@ const maxVDSOCodeSize = 256 * 1024
 // returns the interval data to use. The synthesized stack deltas are:
 //   - ARM64 vDSO, which has no usable `.eh_frame`
 //   - RISC-V vDSO functions which have no FDE
+//   - RISC-V PLT, for which the linkers generate no FDE
 func synthesizeIntervalData(ef *pfelf.File,
 	intervals *sdtypes.IntervalData,
 ) *sdtypes.IntervalData {
@@ -44,6 +45,8 @@ func synthesizeIntervalData(ef *pfelf.File,
 	case elf.EM_RISCV:
 		if isVDSO(ef) {
 			addVDSOSyntheticRecordRiscv64(ef, intervals)
+		} else {
+			addPLTSyntheticRecordRiscv64(ef, intervals)
 		}
 	}
 	return intervals
@@ -429,6 +432,36 @@ func addVDSOSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalDa
 	}
 	if bb != nil {
 		intervals.Add(*bb)
+	}
+	if len(intervals.Blocks) != numBlocks {
+		intervals.Sort()
+	}
+}
+
+// addPLTSyntheticRecordRiscv64 adds generated stack-delta records for the PLT of
+// a RISC-V ELF file. The linkers do not generate `.eh_frame` entries for it. The
+// PLT header and the PLT entries use only temporary registers: the stack pointer
+// is the CFA and the return address is in the link register.
+// https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/v1.0/riscv-elf.adoc#program-linkage-table
+func addPLTSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalData) {
+	numBlocks := len(intervals.Blocks)
+	// The PLT entries of the IFUNC symbols of a static executable are in .iplt.
+	for _, name := range []string{".plt", ".iplt"} {
+		plt := ef.Section(name)
+		if plt == nil || plt.Type != elf.SHT_PROGBITS || plt.Size == 0 ||
+			plt.Flags&elf.SHF_EXECINSTR == 0 {
+			continue
+		}
+		if intervals.Find(plt.Addr) != nil || intervals.Find(plt.Addr+plt.Size-1) != nil {
+			// Already covered by .eh_frame.
+			continue
+		}
+		bb := sdtypes.BasicBlock{
+			Start: plt.Addr,
+			End:   plt.Addr + plt.Size,
+		}
+		bb.Deltas.Add(0, sdtypes.UnwindInfoLR)
+		intervals.Add(bb)
 	}
 	if len(intervals.Blocks) != numBlocks {
 		intervals.Sort()

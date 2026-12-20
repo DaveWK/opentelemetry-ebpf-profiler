@@ -261,3 +261,25 @@ func TestVDSORiscv64(t *testing.T) {
 	intervals := extractAndSynthesize(t, "vdso.riscv64")
 	require.Equal(t, expected, *intervals, "vdso deltas wrong")
 }
+
+// TestPLTRiscv64 verifies that the PLT of a RISC-V ELF file gets the link
+// register rule. See testdata/plt-riscv64.S.
+func TestPLTRiscv64(t *testing.T) {
+	intervals := extractAndSynthesize(t, "libplt.riscv64.so")
+	require.Len(t, intervals.Blocks, 2)
+
+	// The PLT header and two PLT entries
+	plt := intervals.Blocks[0]
+	require.Equal(t, sdtypes.BasicBlock{
+		Start: 0x290,
+		End:   0x2d0,
+		Deltas: sdtypes.StackDeltaArray{
+			{Offset: 0, Info: sdtypes.UnwindInfoLR},
+		},
+	}, *plt)
+
+	// call_external, from .eh_frame
+	require.Equal(t, uint64(0x2d0), intervals.Blocks[1].Start)
+	require.Len(t, intervals.Blocks[1].Deltas, 5)
+	require.Equal(t, uint32(6), intervals.NumDeltas)
+}
