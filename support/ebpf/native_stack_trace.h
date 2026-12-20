@@ -536,8 +536,24 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
         *delegate_command = true;
         return ERR_OK;
       }
-      // The Go runtime commands are not implemented on riscv64.
-      return ERR_UNREACHABLE;
+      switch (command) {
+      case UNWIND_COMMAND_GO_MORESTACK:
+      case UNWIND_COMMAND_GO_MCALL:
+      case UNWIND_COMMAND_GO_SYSTEMSTACK:
+        error = go_unwind_g0_switch(record, state, command);
+        break;
+      case UNWIND_COMMAND_GO_ASMCGOCALL: error = go_unwind_asmcgocall(record, state); break;
+      case UNWIND_COMMAND_GO_VDSOCALL: error = go_unwind_vdsocall(state); break;
+      default: return ERR_UNREACHABLE;
+      }
+      if (error == ERR_OK) {
+        goto frame_ok;
+      }
+      // The caller could not be found, or the thread runs the scheduler and
+      // has left the goroutine: the stack ends in this function.
+      DEBUG_PRINT("go stack switch unwind failed: %d", error);
+      *stop = true;
+      return ERR_OK;
     }
 
     switch (command) {

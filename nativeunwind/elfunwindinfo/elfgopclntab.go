@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"go/version"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"unsafe"
@@ -759,7 +760,14 @@ func getFunctionUnwindInfo(sourceFile string, arch elf.Machine, useFP bool) *sdt
 		// clears the context register and jumps to morestack, so at that point
 		// nothing has been saved yet.
 		return unwindInfoGoMorestackOrStop
-	case "runtime.systemstack", "runtime.nanotime1", "time.now", "runtime.walltime":
+	case "time.now":
+		if arch == elf.EM_RISCV {
+			// time.now is Go code where it is not implemented in assembly.
+			// https://github.com/golang/go/blob/go1.26.0/src/runtime/timestub.go#L8-L29
+			return nil
+		}
+		return unwindInfoFramePointerOrStop
+	case "runtime.systemstack", "runtime.nanotime1", "runtime.walltime":
 		// functions which preserve the frame pointer chain across the g0/user stack boundary
 		// so that the standard FP unwinding traverses it naturally.
 		return unwindInfoFramePointerOrStop
@@ -820,20 +828,120 @@ func parseRiscv64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, _ strategy) error 
 			// Return instruction, function prologue or leaf function body: unwind via LR.
 			info = sdtypes.UnwindInfoLR
 		} else {
-			// The prologue stores LR to the top-of-stack as it sets up the frame,
-			// and the epilogue loads it from there before it removes the frame.
-			// https://github.com/golang/go/blob/go1.26.0/src/cmd/internal/obj/riscv/obj.go#L530
-			info = sdtypes.UnwindInfo{
-				BaseReg:    support.UnwindRegSp,
-				Param:      p.val,
-				AuxBaseReg: support.UnwindRegSp,
-				AuxParam:   0,
-			}
+			info = riscv64FrameInfo(p.val)
 		}
 		bb.Deltas.Add(uint32(p.pcStart), info)
 	}
 
 	return nil
+}
+
+// riscv64FrameInfo returns the stack delta info of RISC-V Go code with a frame of the
+// given size. The prologue stores LR to the top-of-stack as it sets up the frame, and
+// the epilogue loads it from there before it removes the frame.
+// https://github.com/golang/go/blob/go1.26.0/src/cmd/internal/obj/riscv/obj.go#L530
+func riscv64FrameInfo(size int32) sdtypes.UnwindInfo {
+	return sdtypes.UnwindInfo{
+		BaseReg:    support.UnwindRegSp,
+		Param:      size,
+		AuxBaseReg: support.UnwindRegSp,
+		AuxParam:   0,
+	}
+}
+
+// riscv64SwitchFunc describes the code of an assembly function of the Go runtime which
+// switches stacks on RISC-V: the values of its pcsp table in the order of its code, and
+// the stack delta info of the code with each of them.
+type riscv64SwitchFunc struct {
+	pcsp  []int32
+	infos []sdtypes.UnwindInfo
+}
+
+// riscv64SwitchFuncs are the functions of the Go runtime which switch stacks on RISC-V.
+// The assembler follows their SUB and ADD of the stack pointer in the pcsp table, but
+// not the stack pointer they load, and it continues after a RET with the value before
+// it. So the table does not describe them, and they are recognized by its values. See
+// support/ebpf/go_runtime.h for the code of the functions and how it is unwound.
+var riscv64SwitchFuncs = map[string][]riscv64SwitchFunc{
+	// The frame of 8 bytes is set up, the stacks are switched and the function is
+	// called. The frame is removed for the return. On the g0 and gsignal stack the
+	// frame is removed and the function is jumped to instead.
+	"runtime.systemstack": {{
+		pcsp: []int32{0, 8, 0, 8, 0},
+		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, sdtypes.UnwindInfoGoSystemstack,
+			sdtypes.UnwindInfoLR, riscv64FrameInfo(8), sdtypes.UnwindInfoLR},
+	}},
+	// No frame. 8 bytes are pushed on the g0 stack for the call of newstack.
+	"runtime.morestack": {{
+		pcsp:  []int32{0, 8},
+		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoGoMorestack, sdtypes.UnwindInfoGoMorestack},
+	}},
+	// No frame. 16 bytes are pushed on the g0 stack for the call of the function.
+	"runtime.mcall": {{
+		pcsp:  []int32{0, 16},
+		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoGoMcall, sdtypes.UnwindInfoGoMcall},
+	}},
+	// The frame of 8 bytes is set up, the stacks are switched, and 16 bytes are
+	// pushed for the call of the C function. The stack pointer is loaded and the
+	// frame removed for the return.
+	"runtime.asmcgocall": {{
+		pcsp: []int32{0, 8, 24, 16},
+		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, riscv64FrameInfo(8),
+			sdtypes.UnwindInfoGoAsmcgocall, sdtypes.UnwindInfoLR},
+	}, {
+		// Go 1.27 adds the same for a thread without a g, which does not switch
+		// stacks. That code follows the return, and is reached with the frame.
+		pcsp: []int32{0, 8, 24, 16, 24, 40, 32},
+		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, riscv64FrameInfo(8),
+			sdtypes.UnwindInfoGoAsmcgocall, sdtypes.UnwindInfoLR, riscv64FrameInfo(8),
+			sdtypes.UnwindInfoGoAsmcgocall, sdtypes.UnwindInfoLR},
+	}},
+	// The frame of 48 bytes is set up, the stacks are switched, and 24 bytes are
+	// pushed for the call of the vDSO. The stack pointer is loaded and the frame
+	// removed for the return. The system call which is made without a vDSO follows
+	// the return, and is reached with the frame. The instruction between the load
+	// of the g0 stack pointer and the push is not described.
+	"runtime.nanotime1": riscv64VdsoCallFunc,
+	"runtime.walltime":  riscv64VdsoCallFunc,
+}
+
+var riscv64VdsoCallFunc = []riscv64SwitchFunc{{
+	pcsp: []int32{0, 48, 72, 24, 72, 24},
+	infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, riscv64FrameInfo(48),
+		sdtypes.UnwindInfoGoVdsocall, sdtypes.UnwindInfoLR, riscv64FrameInfo(48),
+		sdtypes.UnwindInfoLR},
+}}
+
+// parseRiscv64SwitchFunc extracts the interval information of a function with the name
+// of one of the riscv64SwitchFuncs. It reports false for a function which is not that
+// assembly function: the wrapper which the compiler generates for the calls with the
+// other ABI has the same name. It is Go code, and its table continues with its frame
+// size after the prologue.
+func parseRiscv64SwitchFunc(bb *sdtypes.BasicBlock, p pcval, funcs []riscv64SwitchFunc) bool {
+	var starts []uint32
+	var pcsp []int32
+	for ok := true; ok; ok = p.step() {
+		starts = append(starts, uint32(p.pcStart))
+		pcsp = append(pcsp, p.val)
+	}
+
+	for _, f := range funcs {
+		if !slices.Equal(pcsp, f.pcsp) {
+			continue
+		}
+		for i, info := range f.infos {
+			bb.Deltas.Add(starts[i], info)
+		}
+		return true
+	}
+
+	if len(pcsp) > 1 && pcsp[1] != funcs[0].pcsp[1] {
+		return false
+	}
+	// The table starts as the one of the assembly function, but its code is not
+	// known: the stack ends in it.
+	bb.Deltas.Add(0, sdtypes.UnwindInfoStop)
+	return true
 }
 
 func resolveCUStrategies(r libpf.ViewAtReader, g *Gopclntab,
@@ -873,19 +981,27 @@ func resolveCUStrategies(r libpf.ViewAtReader, g *Gopclntab,
 	return cuStrategy, nil
 }
 
-func resolveFunctionUnwindInfo(r libpf.ViewAtReader, g *Gopclntab, arch elf.Machine, useFP bool) (map[int32]*sdtypes.UnwindInfo, error) {
+func resolveFunctionUnwindInfo(r libpf.ViewAtReader, g *Gopclntab, arch elf.Machine, useFP bool) (
+	map[int32]*sdtypes.UnwindInfo, map[int32][]riscv64SwitchFunc, error) {
 	rdr := pfbufio.Reader{}
 	defer rdr.Release()
 
 	functionInfo := make(map[int32]*sdtypes.UnwindInfo)
+	switchFuncs := make(map[int32][]riscv64SwitchFunc)
 	rdr.InitFromView(r, g.headerOffset+int64(g.funcnameOffset), int64(g.cuOffset-g.funcnameOffset))
 	err := rdr.WalkAllStrings(func(offs int64, funcName string) error {
+		if arch == elf.EM_RISCV {
+			if funcs, ok := riscv64SwitchFuncs[funcName]; ok {
+				switchFuncs[int32(offs)] = funcs
+				return nil
+			}
+		}
 		if info := getFunctionUnwindInfo(funcName, arch, useFP); info != nil {
 			functionInfo[int32(offs)] = info
 		}
 		return nil
 	})
-	return functionInfo, err
+	return functionInfo, switchFuncs, err
 }
 
 // Parse Golang .gopclntab spdelta tables and try to produce minified intervals
@@ -951,7 +1067,7 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		return fmt.Errorf("unsupported ELF architecture (%x)", arch)
 	}
 
-	funcUnwindInfo, err := resolveFunctionUnwindInfo(ee.file.Underlying(), g, arch, useFP)
+	funcUnwindInfo, switchFuncs, err := resolveFunctionUnwindInfo(ee.file.Underlying(), g, arch, useFP)
 	if err != nil {
 		return fmt.Errorf("funcnametab: %v", err)
 	}
@@ -1015,6 +1131,11 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		p, err := g.getPcval(fun.pcspOff, 0)
 		if err != nil {
 			return fmt.Errorf("func %d pcspOff: %w", i, err)
+		}
+		if funcs, ok := switchFuncs[int32(fun.nameOff)]; ok &&
+			parseRiscv64SwitchFunc(&bb, p, funcs) {
+			ee.intervals.Add(bb)
+			continue
 		}
 		if err := parsePclntab(&bb, p, fileStrategy); err != nil {
 			return err

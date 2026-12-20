@@ -5,6 +5,7 @@ package elfunwindinfo
 
 import (
 	"debug/elf"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"strings"
@@ -169,6 +170,139 @@ func TestRiscv64PclntabFunc(t *testing.T) {
 	}
 }
 
+// encodePcvalTable returns the pcvalue table with the given values, each for the
+// given number of PC quanta.
+func encodePcvalTable(vals []int32, quanta []uint32) []byte {
+	var data []byte
+	last := int32(-1)
+	for i, val := range vals {
+		delta := val - last
+		data = binary.AppendUvarint(data, uint64(uint32(delta<<1)^uint32(delta>>31)))
+		data = binary.AppendUvarint(data, uint64(quanta[i]))
+		last = val
+	}
+	return append(data, 0)
+}
+
+// TestRiscv64SwitchFunc verifies the stack deltas of the assembly functions of
+// the Go runtime which switch stacks on riscv64, and that only they get them.
+func TestRiscv64SwitchFunc(t *testing.T) {
+	lr := sdtypes.UnwindInfoLR
+	frame8 := riscv64FrameInfo(8)
+	frame48 := riscv64FrameInfo(48)
+
+	tests := map[string]struct {
+		name   string
+		pcsp   []int32
+		quanta []uint32
+		ok     bool
+		deltas sdtypes.StackDeltaArray
+	}{
+		"systemstack": {
+			name: "runtime.systemstack",
+			pcsp: []int32{0, 8, 0, 8, 0}, quanta: []uint32{3, 46, 2, 3, 2},
+			ok: true,
+			deltas: sdtypes.StackDeltaArray{
+				{Offset: 0, Info: lr},
+				{Offset: 6, Info: sdtypes.UnwindInfoGoSystemstack},
+				{Offset: 98, Info: lr},
+				{Offset: 102, Info: frame8},
+				{Offset: 108, Info: lr},
+			},
+		},
+		"morestack": {
+			name: "runtime.morestack",
+			pcsp: []int32{0, 8}, quanta: []uint32{39, 3},
+			ok:     true,
+			deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoGoMorestack}},
+		},
+		"mcall": {
+			name: "runtime.mcall",
+			pcsp: []int32{0, 16}, quanta: []uint32{23, 6},
+			ok:     true,
+			deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoGoMcall}},
+		},
+		"asmcgocall": {
+			name: "runtime.asmcgocall",
+			pcsp: []int32{0, 8, 24, 16}, quanta: []uint32{4, 30, 28, 2},
+			ok: true,
+			deltas: sdtypes.StackDeltaArray{
+				{Offset: 0, Info: lr},
+				{Offset: 8, Info: frame8},
+				{Offset: 68, Info: sdtypes.UnwindInfoGoAsmcgocall},
+				{Offset: 124, Info: lr},
+			},
+		},
+		"asmcgocall of Go 1.27": {
+			name: "runtime.asmcgocall",
+			pcsp: []int32{0, 8, 24, 16, 24, 40, 32}, quanta: []uint32{3, 25, 19, 2, 4, 8, 2},
+			ok: true,
+			deltas: sdtypes.StackDeltaArray{
+				{Offset: 0, Info: lr},
+				{Offset: 6, Info: frame8},
+				{Offset: 56, Info: sdtypes.UnwindInfoGoAsmcgocall},
+				{Offset: 94, Info: lr},
+				{Offset: 98, Info: frame8},
+				{Offset: 106, Info: sdtypes.UnwindInfoGoAsmcgocall},
+				{Offset: 122, Info: lr},
+			},
+		},
+		"nanotime1": {
+			name: "runtime.nanotime1",
+			pcsp: []int32{0, 48, 72, 24, 72, 24}, quanta: []uint32{3, 32, 46, 2, 17, 2},
+			ok: true,
+			deltas: sdtypes.StackDeltaArray{
+				{Offset: 0, Info: lr},
+				{Offset: 6, Info: frame48},
+				{Offset: 70, Info: sdtypes.UnwindInfoGoVdsocall},
+				{Offset: 162, Info: lr},
+				{Offset: 166, Info: frame48},
+				{Offset: 200, Info: lr},
+			},
+		},
+		// The wrapper for the calls with the other ABI is Go code.
+		"asmcgocall wrapper": {
+			name: "runtime.asmcgocall",
+			pcsp: []int32{0, 32, 0}, quanta: []uint32{3, 8, 2},
+		},
+		"walltime wrapper": {
+			name: "runtime.walltime",
+			pcsp: []int32{0, 24, 0}, quanta: []uint32{3, 8, 2},
+		},
+		// Unknown code of the assembly function ends the stack.
+		"unknown asmcgocall": {
+			name: "runtime.asmcgocall",
+			pcsp: []int32{0, 8, 24, 16, 8}, quanta: []uint32{3, 25, 19, 2, 4},
+			ok:     true,
+			deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoStop}},
+		},
+		"unknown systemstack": {
+			name: "runtime.systemstack",
+			pcsp: []int32{0, 8, 0}, quanta: []uint32{3, 46, 2},
+			ok:     true,
+			deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoStop}},
+		},
+		"unknown mcall": {
+			name: "runtime.mcall",
+			pcsp: []int32{0}, quanta: []uint32{29},
+			ok:     true,
+			deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoStop}},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			funcs, ok := riscv64SwitchFuncs[test.name]
+			require.True(t, ok)
+			p, ok := newPcval(encodePcvalTable(test.pcsp, test.quanta), 0, 2)
+			require.True(t, ok)
+			bb := sdtypes.BasicBlock{}
+			assert.Equal(t, test.ok, parseRiscv64SwitchFunc(&bb, p, funcs))
+			assert.Equal(t, test.deltas, bb.Deltas)
+		})
+	}
+}
+
 // TestParseGoPclntabRiscv64 verifies the stack deltas of a riscv64 Go binary,
 // which has no frame pointers.
 func TestParseGoPclntabRiscv64(t *testing.T) {
@@ -192,11 +326,8 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 	// Go 1.26 and later generate compressed instructions.
 	assert.Contains(t, []uint8{2, 4}, g.quantum)
 
-	// deltas returns the stack deltas of the function.
-	deltas := func(name string) []sdtypes.UnwindInfo {
-		sym, err := g.LookupSymbol(libpf.SymbolName(name))
-		require.NoError(t, err, name)
-		start, end := uint64(sym.Address), uint64(sym.Address)+sym.Size
+	// deltasAt returns the stack deltas of the code from start to end.
+	deltasAt := func(name string, start, end uint64) []sdtypes.UnwindInfo {
 		var infos []sdtypes.UnwindInfo
 		for addr := start; addr < end; {
 			bb := ee.intervals.Find(addr)
@@ -214,6 +345,12 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 			addr = bb.End
 		}
 		return infos
+	}
+	// deltas returns the stack deltas of the function.
+	deltas := func(name string) []sdtypes.UnwindInfo {
+		sym, err := g.LookupSymbol(libpf.SymbolName(name))
+		require.NoError(t, err, name)
+		return deltasAt(name, uint64(sym.Address), uint64(sym.Address)+sym.Size)
 	}
 
 	// A function with a frame: LR is valid until the frame is set up, and
@@ -244,14 +381,58 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 		}
 	}
 
-	// The functions which end a stack, or which switch to another stack and
-	// cannot be unwound without frame pointers.
-	for _, name := range []string{
-		"runtime.goexit", "runtime.mstart", "runtime.mcall", "runtime.morestack",
-		"runtime.asmcgocall", "runtime.systemstack",
-	} {
+	// The functions which end a stack.
+	for _, name := range []string{"runtime.goexit", "runtime.mstart"} {
 		assert.Equal(t, []sdtypes.UnwindInfo{sdtypes.UnwindInfoStop}, deltas(name), name)
 	}
+
+	// The functions which switch to another stack are unwound from what they
+	// save. Go 1.27 adds the code for a thread without a g to asmcgocall, and
+	// the wrapper for the calls with the other ABI has its name.
+	lr := sdtypes.UnwindInfoLR
+	vdsoCall := []sdtypes.UnwindInfo{lr, riscv64FrameInfo(48), sdtypes.UnwindInfoGoVdsocall,
+		lr, riscv64FrameInfo(48), lr}
+	asmcgocall := []sdtypes.UnwindInfo{lr, riscv64FrameInfo(8),
+		sdtypes.UnwindInfoGoAsmcgocall, lr}
+	switchFuncs := map[string][][]sdtypes.UnwindInfo{
+		"runtime.morestack": {{sdtypes.UnwindInfoGoMorestack}},
+		"runtime.mcall":     {{sdtypes.UnwindInfoGoMcall}},
+		"runtime.systemstack": {{lr, sdtypes.UnwindInfoGoSystemstack, lr,
+			riscv64FrameInfo(8), lr}},
+		"runtime.nanotime1": {vdsoCall},
+		"runtime.walltime":  {vdsoCall},
+		"runtime.asmcgocall": {asmcgocall,
+			append(append([]sdtypes.UnwindInfo{}, asmcgocall...), asmcgocall[1:]...)},
+	}
+	found := map[string]int{}
+	for i := 0; i < g.numFuncs; i++ {
+		_, funcOff := g.getFuncMapEntry(i)
+		funcPc, fun := g.getFunc(funcOff)
+		require.NotNil(t, fun)
+		name := getString(g.funcnametab, int(fun.nameOff))
+		want, ok := switchFuncs[name]
+		if !ok {
+			continue
+		}
+		endPc, _ := g.getFuncMapEntry(i + 1)
+		infos := deltasAt(name, uint64(funcPc), uint64(endPc))
+		if len(infos) == 3 && infos[1].Flags&support.UnwindFlagCommand == 0 {
+			// The wrapper: Go code with a frame.
+			assert.Equal(t, []sdtypes.UnwindInfo{lr, riscv64FrameInfo(infos[1].Param), lr},
+				infos, name)
+			continue
+		}
+		assert.Contains(t, want, infos, name)
+		found[name]++
+	}
+	for name := range switchFuncs {
+		assert.Equal(t, 1, found[name], name)
+	}
+
+	// time.now is Go code.
+	now := deltas("time.now")
+	require.Len(t, now, 3)
+	assert.Equal(t, []sdtypes.UnwindInfo{lr, riscv64FrameInfo(now[1].Param), lr}, now)
 
 	// No function uses the frame pointer.
 	for _, bb := range ee.intervals.Blocks {

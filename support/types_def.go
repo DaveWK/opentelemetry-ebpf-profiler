@@ -186,7 +186,6 @@ const (
 	UnwindRegX86R15  uint8 = C.UNWIND_REG_X86_R15
 	UnwindRegX86RDI  uint8 = C.UNWIND_REG_X86_RDI
 	UnwindRegX86R8   uint8 = C.UNWIND_REG_X86_R8
-	UnwindRegRiscvS2 uint8 = C.UNWIND_REG_RISCV_S2
 
 	// UnwindFlag values from the C header file
 	UnwindFlagCommand  uint8 = C.UNWIND_FLAG_COMMAND
@@ -195,13 +194,16 @@ const (
 	UnwindFlagDerefCfa uint8 = C.UNWIND_FLAG_DEREF_CFA
 
 	// UnwindCommands from the C header file
-	UnwindCommandInvalid      int32 = C.UNWIND_COMMAND_INVALID
-	UnwindCommandStop         int32 = C.UNWIND_COMMAND_STOP
-	UnwindCommandPLT          int32 = C.UNWIND_COMMAND_PLT
-	UnwindCommandSignal       int32 = C.UNWIND_COMMAND_SIGNAL
-	UnwindCommandFramePointer int32 = C.UNWIND_COMMAND_FRAME_POINTER
-	UnwindCommandGoAsmcgocall int32 = C.UNWIND_COMMAND_GO_ASMCGOCALL
-	UnwindCommandGoMorestack  int32 = C.UNWIND_COMMAND_GO_MORESTACK
+	UnwindCommandInvalid       int32 = C.UNWIND_COMMAND_INVALID
+	UnwindCommandStop          int32 = C.UNWIND_COMMAND_STOP
+	UnwindCommandPLT           int32 = C.UNWIND_COMMAND_PLT
+	UnwindCommandSignal        int32 = C.UNWIND_COMMAND_SIGNAL
+	UnwindCommandFramePointer  int32 = C.UNWIND_COMMAND_FRAME_POINTER
+	UnwindCommandGoAsmcgocall  int32 = C.UNWIND_COMMAND_GO_ASMCGOCALL
+	UnwindCommandGoMorestack   int32 = C.UNWIND_COMMAND_GO_MORESTACK
+	UnwindCommandGoSystemstack int32 = C.UNWIND_COMMAND_GO_SYSTEMSTACK
+	UnwindCommandGoMcall       int32 = C.UNWIND_COMMAND_GO_MCALL
+	UnwindCommandGoVdsocall    int32 = C.UNWIND_COMMAND_GO_VDSOCALL
 
 	// UnwindDeref handling from the C header file
 	UnwindDerefMask       int32 = C.UNWIND_DEREF_MASK

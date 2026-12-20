@@ -1009,8 +1009,6 @@ typedef struct UnwindInfo {
 #define UNWIND_REG_X86_R11 10
 #define UNWIND_REG_X86_R13 11
 #define UNWIND_REG_X86_R15 12
-// The riscv64 register s2, see struct UnwindState
-#define UNWIND_REG_RISCV_S2 6
 
 // Flag to indicate a command (used inside Go stack delta generation only)
 #define UNWIND_FLAG_COMMAND   (1 << 0)
@@ -1106,6 +1104,17 @@ _Static_assert(sizeof(struct StackDeltaMeta) == 12, "StackDeltaMeta must pack to
 // Unwind past Go runtime.morestack by reading the caller registers it saved
 // into the goroutine's gobuf
 #define UNWIND_COMMAND_GO_MORESTACK  (STACK_DELTA_NATIVE_COMMAND_BIT | 6)
+// The commands below are for riscv64, where Go keeps no frame pointers. See
+// go_runtime.h for the code of the Go runtime which they unwind. There
+// UNWIND_COMMAND_GO_ASMCGOCALL is for the part of runtime.asmcgocall which has
+// pushed the g and the stack depth it returns to, and
+// UNWIND_COMMAND_GO_MORESTACK is for all of runtime.morestack.
+// Unwind the part of runtime.systemstack which has its frame
+#define UNWIND_COMMAND_GO_SYSTEMSTACK (STACK_DELTA_NATIVE_COMMAND_BIT | 7)
+// Unwind runtime.mcall
+#define UNWIND_COMMAND_GO_MCALL       (STACK_DELTA_NATIVE_COMMAND_BIT | 8)
+// Unwind the part of runtime.nanotime1 and runtime.walltime which calls the vDSO
+#define UNWIND_COMMAND_GO_VDSOCALL    (STACK_DELTA_NATIVE_COMMAND_BIT | 9)
 
 // Keep stack deltas in 64kB pages to limit search space and to fit the low address
 // bits into the addrLow field of struct StackDelta.

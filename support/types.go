@@ -413,20 +413,22 @@ const (
 	UnwindRegX86R15  uint8 = 0xc
 	UnwindRegX86RDI  uint8 = 0x7
 	UnwindRegX86R8   uint8 = 0x8
-	UnwindRegRiscvS2 uint8 = 0x6
 
 	UnwindFlagCommand  uint8 = 0x1
 	UnwindFlagFrame    uint8 = 0x2
 	UnwindFlagLeafOnly uint8 = 0x4
 	UnwindFlagDerefCfa uint8 = 0x8
 
-	UnwindCommandInvalid      int32 = 0x0
-	UnwindCommandStop         int32 = 0x1
-	UnwindCommandPLT          int32 = 0x2
-	UnwindCommandSignal       int32 = 0x3
-	UnwindCommandFramePointer int32 = 0x4
-	UnwindCommandGoAsmcgocall int32 = 0x4005
-	UnwindCommandGoMorestack  int32 = 0x4006
+	UnwindCommandInvalid       int32 = 0x0
+	UnwindCommandStop          int32 = 0x1
+	UnwindCommandPLT           int32 = 0x2
+	UnwindCommandSignal        int32 = 0x3
+	UnwindCommandFramePointer  int32 = 0x4
+	UnwindCommandGoAsmcgocall  int32 = 0x4005
+	UnwindCommandGoMorestack   int32 = 0x4006
+	UnwindCommandGoSystemstack int32 = 0x4007
+	UnwindCommandGoMcall       int32 = 0x4008
+	UnwindCommandGoVdsocall    int32 = 0x4009
 
 	UnwindDerefMask       int32 = 0x7
 	UnwindDerefMultiplier int32 = 0x8

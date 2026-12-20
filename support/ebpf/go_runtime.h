@@ -387,4 +387,274 @@ unwind_failure_err:
   increment_metric(metricID_UnwindGoAsmcgocallUnwindFailure);
   return err;
 }
-#endif // __aarch64__
+#elif defined(__riscv)
+
+// Go keeps no frame pointers on riscv64, so the functions of the Go runtime
+// which switch stacks are unwound from what they save. The functions below
+// return ERR_OK when the unwind state is that of the calling frame. With any
+// other result the unwind state is unchanged, and the stack ends there.
+//
+// The code they unwind was compared for Go 1.19, 1.21 and 1.24 to 1.27. The
+// stack deltas select them only for functions with the stack pointer changes
+// of that code.
+
+// go_unwind_systemstack_frame unwinds the frame of runtime.systemstack at sp:
+// 8 bytes which hold its return address.
+static inline EBPF_INLINE ErrorCode go_unwind_systemstack_frame(UnwindState *state, u64 sp)
+{
+  u64 pc;
+  if (bpf_probe_read_user(&pc, sizeof(pc), (void *)sp) || !pc) {
+    DEBUG_PRINT("go switch: failed to read the systemstack return address");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+  state->pc = pc;
+  state->sp = sp + sizeof(u64);
+  unwinder_mark_nonleaf_frame(state);
+  return ERR_OK;
+}
+
+// go_unwind_g0_switch unwinds runtime.morestack, runtime.mcall and the part of
+// runtime.systemstack which has its frame.
+//
+// All three switch to the g0 stack by loading g0.sched.sp, which does not change
+// while the function they call there runs. morestack calls it after it pushed
+// 8 bytes, mcall after it pushed 16 bytes of which the second word is the g it
+// switched from, and systemstack right there. That stack pointer tells that the
+// switch was done, as nothing else on the g0 stack has it. The goroutine is
+// m.curg, and its context is in g.sched: morestack saves the pc, sp and lr of
+// the function which called it, mcall the pc and sp of its caller, and
+// gosave_systemstack_switch the sp of systemstack, whose frame of 8 bytes holds
+// its return address.
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L199-L246
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L286-L324
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L379-L401
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L408-L418
+//
+// A function called by mcall or by morestack can leave the goroutine and run
+// the scheduler. The stack ends then: m.curg is nil, or, for mcall, no longer
+// the g which mcall switched from. morestack does not keep that g, so its
+// frames are followed by those of another goroutine between the time the
+// scheduler sets m.curg and the time it switches to that goroutine.
+//
+// Before the switch mcall and morestack have no frame and their caller is
+// described by the link register. For morestack that is the caller of the
+// function whose prologue called it, with the link register t0: that function
+// is not reported then.
+static inline EBPF_INLINE ErrorCode
+go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
+{
+  GoRuntimeOffsets *offs = &record->goOffsets;
+  ErrorCode err          = go_validate_runtime_offsets(offs);
+  if (err != ERR_OK) {
+    return err;
+  }
+
+  u8 *scratch      = (u8 *)record->goUnwindScratch.buf;
+  GoRuntimeCtx ctx = {};
+
+  // s11 is the goroutine before the switch and the g0 after it. Both have the same m.
+  err = go_runtime_load_ctx(offs, state, scratch, &ctx);
+  if (err != ERR_OK) {
+    return err;
+  }
+
+  u64 g0_sp = 0;
+  if (
+    !ctx.m_g0 ||
+    bpf_probe_read_user(&g0_sp, sizeof(g0_sp), (void *)(ctx.m_g0 + offs->sched_sp_off)) || !g0_sp) {
+    DEBUG_PRINT("go switch: failed to read g0.sched.sp");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+
+  u64 sp = state->sp;
+  bool switched;
+  switch (command) {
+  case UNWIND_COMMAND_GO_MORESTACK: switched = sp == g0_sp || sp == g0_sp - 8; break;
+  case UNWIND_COMMAND_GO_MCALL: switched = sp == g0_sp - 16; break;
+  default: switched = sp == g0_sp; break;
+  }
+
+  if (!switched) {
+    if (command == UNWIND_COMMAND_GO_SYSTEMSTACK) {
+      // The frame is on the stack which systemstack was called on.
+      return go_unwind_systemstack_frame(state, sp);
+    }
+    if (sp == g0_sp || state->lr_invalid || !state->lr) {
+      // mcall has loaded the g0 stack pointer and not pushed yet, or this is
+      // not the leaf frame: the link register does not describe the caller.
+      return ERR_GO_RUNTIME_LOAD_FAILURE;
+    }
+    state->pc = state->lr;
+    unwinder_mark_nonleaf_frame(state);
+    return ERR_OK;
+  }
+
+  if (!ctx.m_curg) {
+    DEBUG_PRINT("go switch: m.curg is nil");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+  if (command == UNWIND_COMMAND_GO_MCALL) {
+    u64 old_g = 0;
+    if (bpf_probe_read_user(&old_g, sizeof(old_g), (void *)(sp + 8)) || old_g != ctx.m_curg) {
+      DEBUG_PRINT("go switch: m.curg is not the g which called mcall");
+      return ERR_GO_RUNTIME_LOAD_FAILURE;
+    }
+  }
+
+  // One read of the g prefix covers the curg.m check and the g.sched fields.
+  // max_off is the highest offset a u64 can be read from.
+  const u32 max_off = sizeof(record->goUnwindScratch.buf) - sizeof(u64);
+  u32 m_off         = offs->m_offset;
+  u32 sp_off        = offs->sched_sp_off;
+  u32 pc_off        = offs->sched_pc_off;
+  u32 lr_off        = offs->sched_lr_off;
+  if (m_off > max_off || sp_off > max_off || pc_off > max_off || lr_off > max_off) {
+    DEBUG_PRINT("go switch: unusable g offsets");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+  if (bpf_probe_read_user(scratch, sizeof(record->goUnwindScratch.buf), (void *)ctx.m_curg)) {
+    DEBUG_PRINT("go switch: failed to read curg gobuf");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+  // Ensure that m.curg is still a g bound to this m before its gobuf is trusted.
+  if (*((u64 *)(scratch + m_off)) != ctx.m) {
+    DEBUG_PRINT("go switch: stale curg (curg.m != m)");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+
+  sp     = *((u64 *)(scratch + sp_off));
+  u64 pc = *((u64 *)(scratch + pc_off));
+  u64 lr = *((u64 *)(scratch + lr_off));
+  if (!sp || !pc) {
+    DEBUG_PRINT("go switch: gobuf not populated");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+
+  if (command == UNWIND_COMMAND_GO_SYSTEMSTACK) {
+    // gobuf.pc is an address in runtime.systemstack_switch, and not a caller.
+    err = go_unwind_systemstack_frame(state, sp);
+    if (err == ERR_OK) {
+      state->s11 = ctx.m_curg;
+    }
+    return err;
+  }
+
+  state->pc  = pc;
+  state->sp  = sp;
+  state->s11 = ctx.m_curg;
+  unwinder_mark_nonleaf_frame(state);
+  if (command == UNWIND_COMMAND_GO_MORESTACK) {
+    // The function which called morestack is in its prologue: it has no
+    // frame, and its return address is the link register morestack saved.
+    state->lr         = lr;
+    state->lr_invalid = false;
+  }
+  DEBUG_PRINT("go switch: caller sp 0x%lx, pc 0x%lx", state->sp, state->pc);
+  return ERR_OK;
+}
+
+// go_unwind_asmcgocall unwinds the part of runtime.asmcgocall which runs after
+// it pushed two words on the stack it calls the C function on. That is the g0
+// stack, or the stack it was called on if that is the g0 or the gsignal stack
+// or the thread has no g. The first word is the g it was called on. The second
+// is the depth of its stack pointer below the top of the stack of that g, or
+// the stack pointer itself without a g. Its frame of 8 bytes at that stack
+// pointer holds its return address.
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L433-L475
+// The path without a g is new in Go 1.27.
+//
+// This differs from arm64, where the saved frame pointer of the goroutine is
+// read from g.sched and the frame pointer chain is followed from there.
+static inline EBPF_INLINE ErrorCode go_unwind_asmcgocall(PerCPURecord *record, UnwindState *state)
+{
+  increment_metric(metricID_UnwindGoAsmcgocallAttempts);
+
+  GoRuntimeOffsets *offs = &record->goOffsets;
+  const u64 g_register   = state->s11;
+  ErrorCode err          = go_validate_runtime_offsets(offs);
+  if (err != ERR_OK) {
+    goto unwind_failure;
+  }
+
+  u64 saved[2];
+  if (bpf_probe_read_user(saved, sizeof(saved), (void *)state->sp)) {
+    DEBUG_PRINT("asmcgocall: failed to read the saved g and stack depth");
+    goto unwind_failure;
+  }
+
+  u64 pc, sp = saved[1];
+  if (saved[0]) {
+    // The C code may have changed s11, and the frames above are those of the saved g.
+    u8 *scratch      = (u8 *)record->goUnwindScratch.buf;
+    GoRuntimeCtx ctx = {};
+    state->s11       = saved[0];
+    if (go_runtime_load_ctx(offs, state, scratch, &ctx) != ERR_OK) {
+      goto unwind_failure;
+    }
+    // The words are those of asmcgocall only if the first is a g of its m.
+    if (ctx.g != ctx.m_curg && ctx.g != ctx.m_g0 && ctx.g != ctx.m_gsignal) {
+      DEBUG_PRINT("asmcgocall: the saved g is not a g of its m");
+      goto unwind_failure;
+    }
+    // g.stack is the first field of g: its lo and hi.
+    u64 stack[2];
+    if (bpf_probe_read_user(stack, sizeof(stack), (void *)ctx.g)) {
+      goto unwind_failure;
+    }
+    sp = stack[1] - saved[1];
+    if (sp < stack[0] || sp >= stack[1]) {
+      DEBUG_PRINT("asmcgocall: the saved stack depth is not in the stack of the saved g");
+      goto unwind_failure;
+    }
+  }
+
+  if (bpf_probe_read_user(&pc, sizeof(pc), (void *)sp) || !pc) {
+    DEBUG_PRINT("asmcgocall: failed to read the return address");
+    goto unwind_failure;
+  }
+  state->pc = pc;
+  state->sp = sp + sizeof(u64);
+  unwinder_mark_nonleaf_frame(state);
+  increment_metric(metricID_UnwindGoAsmcgocallSuccess);
+  return ERR_OK;
+
+unwind_failure:
+  state->s11 = g_register;
+  increment_metric(metricID_UnwindGoAsmcgocallUnwindFailure);
+  return ERR_GO_ASMCGOCALL_UNWIND_FAILURE;
+}
+
+// go_unwind_vdsocall unwinds the part of runtime.nanotime1 and runtime.walltime
+// which calls the vDSO: on the g0 stack if they were called on a goroutine, and
+// on the stack they were called on otherwise. Their own stack pointer is kept
+// in s2 meanwhile. Their frame of 48 bytes at that stack pointer holds their
+// return address. They do not change g.
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/sys_linux_riscv64.s#L202-L271
+// https://github.com/golang/go/blob/go1.26.0/src/runtime/sys_linux_riscv64.s#L274-L348
+//
+// s2 is not restored when the frames of the vDSO are unwound. It is used only
+// if it is an address in the stack of g.
+static inline EBPF_INLINE ErrorCode go_unwind_vdsocall(UnwindState *state)
+{
+  // g.stack is the first field of g: its lo and hi.
+  u64 stack[2];
+  if (!state->s11 || bpf_probe_read_user(stack, sizeof(stack), (void *)state->s11)) {
+    DEBUG_PRINT("vdsocall: failed to read g.stack");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+
+  u64 pc, sp = state->s2;
+  if (sp < stack[0] || sp >= stack[1] || (sp & 7)) {
+    DEBUG_PRINT("vdsocall: s2 is not in the stack of g");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+  if (bpf_probe_read_user(&pc, sizeof(pc), (void *)sp) || !pc) {
+    DEBUG_PRINT("vdsocall: failed to read the return address");
+    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  }
+  state->pc = pc;
+  state->sp = sp + 48;
+  unwinder_mark_nonleaf_frame(state);
+  return ERR_OK;
+}
+#endif
