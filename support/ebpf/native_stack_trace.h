@@ -15,6 +15,9 @@
 #if defined(__aarch64__)
   // 4 bytes/opcode
   #define MACHINE_OPCODE_SZ_LOG2 2
+#elif defined(__riscv)
+  // 2 bytes/opcode with the compressed instruction set extension
+  #define MACHINE_OPCODE_SZ_LOG2 1
 #else
   // 1 byte, but variable length and opcode merging max average 2 bytes/opcode
   #define MACHINE_OPCODE_SZ_LOG2 1
@@ -501,6 +504,138 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
     ra        = fpra[1];
   }
   state->pc = normalize_pac_ptr(ra);
+  state->sp = state->cfa;
+  unwinder_mark_nonleaf_frame(state);
+frame_ok:
+  increment_metric(metricID_UnwindNativeFrames);
+  return ERR_OK;
+}
+#elif defined(__riscv)
+static EBPF_INLINE ErrorCode
+unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
+{
+  *stop = false;
+
+  UnwindState *state = &record->state;
+  u32 unwindInfo     = 0;
+  int addrDiff       = 0;
+
+  // The relevant executable is compiled with frame pointer omission, so
+  // stack deltas need to be retrieved from the relevant map.
+  ErrorCode error = get_stack_delta(state, &addrDiff, &unwindInfo);
+  if (error) {
+    return error;
+  }
+
+  if (unwindInfo & STACK_DELTA_COMMAND_FLAG) {
+    u32 command = unwindInfo & ~STACK_DELTA_COMMAND_FLAG;
+    if (command & STACK_DELTA_NATIVE_COMMAND_BIT) {
+      // Implemented by the native unwinder only. Callers that cannot afford the
+      // implementation inlined into them report the frame instead.
+      if (delegate_command) {
+        *delegate_command = true;
+        return ERR_OK;
+      }
+      // The Go runtime commands are not implemented on riscv64.
+      return ERR_UNREACHABLE;
+    }
+
+    switch (command) {
+    case UNWIND_COMMAND_SIGNAL: {
+      // Use the PerCPURecord scratch union instead of a stack-local buffer to avoid
+      // exceeding the 512-byte BPF stack limit when inlined into interpreters.
+      u64 *rt_regs = record->rt_regs;
+      // On riscv64 the struct rt_sigframe is at:
+      // https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/riscv/kernel/signal.c?h=v6.12#n33
+      // https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/riscv/include/uapi/asm/ucontext.h?h=v6.12#n13
+      // https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/riscv/include/uapi/asm/ptrace.h?h=v6.12#n24
+      // offsetof(struct rt_sigframe, uc.uc_mcontext.sc_regs) = 304
+      //   offsetof(struct rt_sigframe, uc)       128 +
+      //   offsetof(struct ucontext, uc_mcontext) 176
+      if (bpf_probe_read_user(rt_regs, sizeof(record->rt_regs), (void *)(state->sp + 304))) {
+        goto err_native_pc_read;
+      }
+      state->pc = rt_regs[0];
+      state->lr = rt_regs[1];
+      state->sp = rt_regs[2];
+      state->fp = rt_regs[8];
+
+      state->return_address = false;
+      state->lr_invalid     = false;
+      DEBUG_PRINT("signal frame");
+      goto frame_ok;
+    }
+    case UNWIND_COMMAND_STOP: *stop = true; return ERR_OK;
+    case UNWIND_COMMAND_FRAME_POINTER:
+      if (!unwinder_unwind_frame_pointer(state)) {
+        goto err_native_pc_read;
+      }
+      goto frame_ok;
+    default: return ERR_UNREACHABLE;
+    }
+  }
+
+  UnwindInfo *info = bpf_map_lookup_elem(&unwind_info_array, &unwindInfo);
+  if (!info) {
+    increment_metric(metricID_UnwindNativeErrBadUnwindInfoIndex);
+    DEBUG_PRINT("Giving up due to invalid unwind info array index");
+    return ERR_NATIVE_BAD_UNWIND_INFO_INDEX;
+  }
+
+  s32 param = info->param;
+  if (info->mergeOpcode) {
+    DEBUG_PRINT("AddrDiff %d, merged delta %#02x", addrDiff, info->mergeOpcode);
+    if (addrDiff >= (info->mergeOpcode & ~MERGEOPCODE_NEGATIVE)) {
+      param += (info->mergeOpcode & MERGEOPCODE_NEGATIVE) ? -8 : 8;
+      DEBUG_PRINT("Merged delta match: cfaDelta=%d", unwindInfo);
+    }
+  }
+
+  // Resolve the frame CFA (previous PC is fixed to CFA) address
+  state->cfa = unwind_calc_register(state, info->baseReg, param);
+
+  // Resolve Return Address, it is either the value of link register or
+  // stack address where RA is stored
+  u64 ra = unwind_calc_register(state, info->auxBaseReg, info->auxParam);
+  if (!ra) {
+    if (info->auxBaseReg == UNWIND_REG_LR) {
+      increment_metric(metricID_UnwindNativeLr0);
+    } else {
+    err_native_pc_read:
+      increment_metric(metricID_UnwindNativeErrPCRead);
+    }
+    // report failure to resolve RA and stop unwinding
+    DEBUG_PRINT("Giving up due to failure to resolve RA");
+    return ERR_NATIVE_PC_READ;
+  }
+
+  if (info->auxBaseReg == UNWIND_REG_LR) {
+    // Allow LR unwinding only if it's known to be valid: either because
+    // it's the topmost user-mode frame, or recovered by signal trampoline.
+    if (state->lr_invalid) {
+      increment_metric(metricID_UnwindNativeErrLrUnwindingMidTrace);
+      return ERR_NATIVE_LR_UNWINDING_MID_TRACE;
+    }
+  } else {
+    DEBUG_PRINT("RA: %016lx", ra);
+
+    // read the value of RA from stack
+    long err;
+    u64 fpra[2];
+    fpra[0] = state->fp;
+    if (info->flags & UNWIND_FLAG_FRAME) {
+      // The saved FP is stored just below the RA.
+      err = bpf_probe_read_user(fpra, sizeof(fpra), (void *)(ra - 8));
+    } else {
+      err = bpf_probe_read_user(&fpra[1], sizeof(fpra[0]), (void *)ra);
+    }
+    if (err) {
+      goto err_native_pc_read;
+    }
+    state->fp = fpra[0];
+    ra        = fpra[1];
+  }
+  state->pc = ra;
   state->sp = state->cfa;
   unwinder_mark_nonleaf_frame(state);
 frame_ok:
