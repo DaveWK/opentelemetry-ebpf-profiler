@@ -12,6 +12,8 @@ import (
 	"math/rand/v2"
 	"os"
 	"path"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -328,6 +330,11 @@ func NewTracer(ctx context.Context, cfg *Config) (*Tracer, error) {
 	// Enable only the interpreters that are implemented for this architecture.
 	supportedCfg := *cfg
 	supportedCfg.InterpretersConfig = cfg.InterpretersConfig.Supported()
+	if !reflect.DeepEqual(supportedCfg.InterpretersConfig, cfg.InterpretersConfig) {
+		log.Warnf("Interpreter unwinders, Go labels and thread context are not "+
+			"implemented for %s: ignoring the configuration which enables them",
+			runtime.GOARCH)
+	}
 	cfg = &supportedCfg
 
 	kernelSymbolizer, err := kallsyms.NewSymbolizer()
