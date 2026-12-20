@@ -238,6 +238,45 @@ func (p *pcval) step() bool {
 	return true
 }
 
+// pcvalEntry is an entry of a pcval table of a function: the value from the
+// function offset pc on.
+type pcvalEntry struct {
+	pc  uint32
+	val int32
+}
+
+// maxStackDeltas is the number of stack deltas which the largest stack delta
+// map holds. The stack deltas of a file which has more cannot be loaded.
+const maxStackDeltas = 1 << support.StackDeltaBucketLargest
+
+// errTooManyDeltas is returned for a file with more stack deltas than the
+// largest stack delta map holds.
+var errTooManyDeltas = fmt.Errorf("more than %d stack deltas", maxStackDeltas-1)
+
+// funcPcvalEntries reads the entries of the pcval table p of a function of size
+// bytes, which starts at the offset zero, into buf. The table is read up to the
+// entry which reaches the end of the function: several functions can share a
+// table, and the entries after that one describe no code of the function. So
+// the number of entries is bounded by the function size. An entry which does not
+// advance the pc is an error, and so is a function with more entries than the
+// largest stack delta map holds.
+func funcPcvalEntries(buf []pcvalEntry, p pcval, size uint64) ([]pcvalEntry, error) {
+	buf = buf[:0]
+	for {
+		buf = append(buf, pcvalEntry{pc: uint32(p.pcStart), val: p.val})
+		if len(buf) >= maxStackDeltas {
+			return nil, errTooManyDeltas
+		}
+		pc := p.pcEnd
+		if uint64(pc) >= size || !p.step() {
+			return buf, nil
+		}
+		if p.pcEnd <= pc {
+			return nil, fmt.Errorf("pcval entry at %#x does not advance the pc", pc)
+		}
+	}
+}
+
 // getInt32 gets a 32-bit integer from the data slice at offset with bounds checking
 func getInt32(data []byte, offset int) int {
 	if offset < 0 || offset+4 > len(data) {
@@ -779,26 +818,25 @@ func getFunctionUnwindInfo(sourceFile string, arch elf.Machine, useFP bool) *sdt
 }
 
 // parseX86pclntabFunc extracts interval information from x86_64 based pclntabFunc.
-func parseX86pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
-	for ok := true; ok; ok = p.step() {
+func parseX86pclntabFunc(bb *sdtypes.BasicBlock, entries []pcvalEntry, s strategy) {
+	for _, e := range entries {
 		info := sdtypes.UnwindInfo{
 			BaseReg: support.UnwindRegSp,
-			Param:   p.val + 8,
+			Param:   e.val + 8,
 		}
 		if s == strategyDeltasWithFrame && info.Param >= 16 {
 			info.AuxBaseReg = support.UnwindRegCfa
 			info.AuxParam = -16
 		}
-		bb.Deltas.Add(uint32(p.pcStart), info)
+		bb.Deltas.Add(e.pc, info)
 	}
-	return nil
 }
 
 // parseArm64pclntabFunc extracts interval information from ARM64 based pclntabFunc.
-func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
-	for ok := true; ok; ok = p.step() {
+func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, entries []pcvalEntry, s strategy) {
+	for _, e := range entries {
 		var info sdtypes.UnwindInfo
-		if p.val == 0 {
+		if e.val == 0 {
 			// Return instruction, function prologue or leaf function body: unwind via LR.
 			info = sdtypes.UnwindInfoLR
 		} else {
@@ -806,7 +844,7 @@ func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
 			info = sdtypes.UnwindInfo{
 				// Unwind via SP offset.
 				BaseReg: support.UnwindRegSp,
-				Param:   p.val,
+				Param:   e.val,
 			}
 			if s == strategyDeltasWithFrame {
 				// On ARM64, the previous LR value is stored to top-of-stack.
@@ -814,30 +852,26 @@ func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
 				info.AuxParam = 0
 			}
 		}
-		bb.Deltas.Add(uint32(p.pcStart), info)
+		bb.Deltas.Add(e.pc, info)
 	}
-
-	return nil
 }
 
 // parseRiscv64pclntabFunc extracts interval information from RISC-V based pclntabFunc.
-func parseRiscv64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, _ strategy) error {
-	for ok := true; ok; ok = p.step() {
+func parseRiscv64pclntabFunc(bb *sdtypes.BasicBlock, entries []pcvalEntry, _ strategy) {
+	for _, e := range entries {
 		var info sdtypes.UnwindInfo
 		switch {
-		case p.val == 0:
+		case e.val == 0:
 			// Return instruction, function prologue or leaf function body: unwind via LR.
 			info = sdtypes.UnwindInfoLR
-		case p.val < 0:
+		case e.val < 0:
 			// Assembly code which removes more than its frame.
 			info = sdtypes.UnwindInfoInvalid
 		default:
-			info = riscv64FrameInfo(p.val)
+			info = riscv64FrameInfo(e.val)
 		}
-		bb.Deltas.Add(uint32(p.pcStart), info)
+		bb.Deltas.Add(e.pc, info)
 	}
-
-	return nil
 }
 
 // parseRiscv64InjectedCall extracts the interval information of a function which the
@@ -848,24 +882,24 @@ func parseRiscv64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, _ strategy) error 
 // does the same for these functions.
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/signal_riscv64.go#L58-L94
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/traceback.go#L485-L512
-func parseRiscv64InjectedCall(bb *sdtypes.BasicBlock, p pcval) bool {
-	for ok := true; ok; ok = p.step() {
+func parseRiscv64InjectedCall(bb *sdtypes.BasicBlock, entries []pcvalEntry) bool {
+	for _, e := range entries {
 		var info sdtypes.UnwindInfo
 		switch {
-		case p.val == 0:
+		case e.val == 0:
 			info = sdtypes.UnwindInfoLR
 			info.Param = 8
 			info.Flags = support.UnwindFlagInjectedCall
-		case p.val < 0:
+		case e.val < 0:
 			// The last instruction of runtime.asyncPreempt, which has removed its
 			// frame and the pushed link register, jumps to the interrupted code
 			// with a temporary register.
 			info = sdtypes.UnwindInfoInvalid
 		default:
-			info = riscv64FrameInfo(p.val + 8)
+			info = riscv64FrameInfo(e.val + 8)
 			info.Flags = support.UnwindFlagInjectedCall
 		}
-		bb.Deltas.Add(uint32(p.pcStart), info)
+		bb.Deltas.Add(e.pc, info)
 	}
 	return true
 }
@@ -873,13 +907,13 @@ func parseRiscv64InjectedCall(bb *sdtypes.BasicBlock, p pcval) bool {
 // riscv64FuncParser extracts the interval information of a function of the Go runtime
 // which the pcsp table does not describe on RISC-V. It reports false for a function
 // which is to be parsed as Go code.
-type riscv64FuncParser func(bb *sdtypes.BasicBlock, p pcval) bool
+type riscv64FuncParser func(bb *sdtypes.BasicBlock, entries []pcvalEntry) bool
 
 // getRiscv64FuncParser returns the parser for the function, or nil if it needs none.
 func getRiscv64FuncParser(funcName string) riscv64FuncParser {
 	if funcs, ok := riscv64SwitchFuncs[funcName]; ok {
-		return func(bb *sdtypes.BasicBlock, p pcval) bool {
-			return parseRiscv64SwitchFunc(bb, p, funcs)
+		return func(bb *sdtypes.BasicBlock, entries []pcvalEntry) bool {
+			return parseRiscv64SwitchFunc(bb, entries, funcs)
 		}
 	}
 	switch funcName {
@@ -972,25 +1006,21 @@ var riscv64VdsoCallFunc = []riscv64SwitchFunc{{
 // assembly function: the wrapper which the compiler generates for the calls with the
 // other ABI has the same name. It is Go code, and its table continues with its frame
 // size after the prologue.
-func parseRiscv64SwitchFunc(bb *sdtypes.BasicBlock, p pcval, funcs []riscv64SwitchFunc) bool {
-	var starts []uint32
-	var pcsp []int32
-	for ok := true; ok; ok = p.step() {
-		starts = append(starts, uint32(p.pcStart))
-		pcsp = append(pcsp, p.val)
-	}
-
+func parseRiscv64SwitchFunc(bb *sdtypes.BasicBlock, entries []pcvalEntry,
+	funcs []riscv64SwitchFunc) bool {
 	for _, f := range funcs {
-		if !slices.Equal(pcsp, f.pcsp) {
+		if !slices.EqualFunc(entries, f.pcsp, func(e pcvalEntry, val int32) bool {
+			return e.val == val
+		}) {
 			continue
 		}
 		for i, info := range f.infos {
-			bb.Deltas.Add(starts[i], info)
+			bb.Deltas.Add(entries[i].pc, info)
 		}
 		return true
 	}
 
-	if len(pcsp) > 1 && pcsp[1] != funcs[0].pcsp[1] {
+	if len(entries) > 1 && entries[1].val != funcs[0].pcsp[1] {
 		return false
 	}
 	// The table starts as the one of the assembly function, but its code is not
@@ -1075,8 +1105,9 @@ func (ee *elfExtractor) parseGoPclntab() error {
 	arch := ee.file.Machine
 	defaultStrategy := strategyFramePointer
 	useFP := true
-	var parsePclntab func(bb *sdtypes.BasicBlock, p pcval, s strategy) error
+	var parsePclntab func(bb *sdtypes.BasicBlock, entries []pcvalEntry, s strategy)
 	var cuStrategy map[int]strategy
+	var entries []pcvalEntry
 
 	switch arch {
 	case elf.EM_X86_64:
@@ -1129,6 +1160,9 @@ func (ee *elfExtractor) parseGoPclntab() error {
 
 	// Iterate the golang PC to function lookup table (sorted by PC)
 	for i := 0; i < g.numFuncs; i++ {
+		if ee.intervals.NumDeltas >= maxStackDeltas {
+			return errTooManyDeltas
+		}
 		mapPc, funcOff := g.getFuncMapEntry(i)
 		funcPc, fun := g.getFunc(funcOff)
 		if fun == nil || mapPc != funcPc {
@@ -1187,14 +1221,19 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		if err != nil {
 			return fmt.Errorf("func %d pcspOff: %w", i, err)
 		}
-		if parser, ok := funcParsers[int32(fun.nameOff)]; ok && parser(&bb, p) {
+		entries, err = funcPcvalEntries(entries, p, bb.End-bb.Start)
+		if err != nil {
+			return fmt.Errorf("func %d pcspOff: %w", i, err)
+		}
+		if parser, ok := funcParsers[int32(fun.nameOff)]; ok && parser(&bb, entries) {
 			ee.intervals.Add(bb)
 			continue
 		}
-		if err := parsePclntab(&bb, p, fileStrategy); err != nil {
-			return err
-		}
+		parsePclntab(&bb, entries, fileStrategy)
 		ee.intervals.Add(bb)
+	}
+	if ee.intervals.NumDeltas >= maxStackDeltas {
+		return errTooManyDeltas
 	}
 
 	// Filter out .gopclntab info from other sources

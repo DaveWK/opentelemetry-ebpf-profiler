@@ -4,10 +4,12 @@
 package elfunwindinfo
 
 import (
+	"bytes"
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"unsafe"
@@ -158,10 +160,8 @@ func TestRiscv64PclntabFunc(t *testing.T) {
 	}
 
 	for _, quantum := range []uint8{2, 4} {
-		p, ok := newPcval(data, 0, quantum)
-		require.True(t, ok)
 		bb := sdtypes.BasicBlock{}
-		require.NoError(t, parseRiscv64pclntabFunc(&bb, p, strategyDeltasWithFrame))
+		parseRiscv64pclntabFunc(&bb, testPcvalEntries(t, data, quantum), strategyDeltasWithFrame)
 		assert.Equal(t, sdtypes.StackDeltaArray{
 			{Offset: 0, Info: sdtypes.UnwindInfoLR},
 			{Offset: 4 * uint32(quantum), Info: frame},
@@ -294,10 +294,9 @@ func TestRiscv64SwitchFunc(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			funcs, ok := riscv64SwitchFuncs[test.name]
 			require.True(t, ok)
-			p, ok := newPcval(encodePcvalTable(test.pcsp, test.quanta), 0, 2)
-			require.True(t, ok)
+			entries := testPcvalEntries(t, encodePcvalTable(test.pcsp, test.quanta), 2)
 			bb := sdtypes.BasicBlock{}
-			assert.Equal(t, test.ok, parseRiscv64SwitchFunc(&bb, p, funcs))
+			assert.Equal(t, test.ok, parseRiscv64SwitchFunc(&bb, entries, funcs))
 			assert.Equal(t, test.deltas, bb.Deltas)
 		})
 	}
@@ -310,10 +309,8 @@ func TestRiscv64SwitchFunc(t *testing.T) {
 func TestRiscv64InjectedCall(t *testing.T) {
 	data := encodePcvalTable([]int32{0, 464, -8}, []uint32{3, 120, 2})
 
-	p, ok := newPcval(data, 0, 2)
-	require.True(t, ok)
 	bb := sdtypes.BasicBlock{}
-	require.True(t, parseRiscv64InjectedCall(&bb, p))
+	require.True(t, parseRiscv64InjectedCall(&bb, testPcvalEntries(t, data, 2)))
 	assert.Equal(t, sdtypes.StackDeltaArray{
 		{Offset: 0, Info: sdtypes.UnwindInfo{
 			Flags:      support.UnwindFlagInjectedCall,
@@ -337,10 +334,8 @@ func TestRiscv64InjectedCall(t *testing.T) {
 	assert.Nil(t, getRiscv64FuncParser("runtime.asyncPreempt2"))
 
 	// Other code with a negative value has no valid stack delta there.
-	p, ok = newPcval(data, 0, 2)
-	require.True(t, ok)
 	bb = sdtypes.BasicBlock{}
-	require.NoError(t, parseRiscv64pclntabFunc(&bb, p, strategyDeltasWithFrame))
+	parseRiscv64pclntabFunc(&bb, testPcvalEntries(t, data, 2), strategyDeltasWithFrame)
 	assert.Equal(t, sdtypes.StackDeltaArray{
 		{Offset: 0, Info: sdtypes.UnwindInfoLR},
 		{Offset: 6, Info: riscv64FrameInfo(464)},
@@ -712,4 +707,159 @@ func TestGetFuncOverflow(t *testing.T) {
 			assert.GreaterOrEqual(t, tabEnd, funEnd)
 		})
 	}
+}
+
+// testPcvalEntries returns the entries of the pcval table in data of a function
+// which ends with the table.
+func testPcvalEntries(t *testing.T, data []byte, quantum uint8) []pcvalEntry {
+	t.Helper()
+	p, ok := newPcval(data, 0, quantum)
+	require.True(t, ok)
+	entries, err := funcPcvalEntries(nil, p, math.MaxUint64)
+	require.NoError(t, err)
+	return entries
+}
+
+// TestFuncPcvalEntries verifies that only the entries of a pcval table which
+// describe the code of the function are read.
+func TestFuncPcvalEntries(t *testing.T) {
+	data := encodePcvalTable([]int32{0, 32, 0, 48, 0}, []uint32{2, 10, 1, 6, 1})
+	p, ok := newPcval(data, 0, 2)
+	require.True(t, ok)
+
+	tests := map[string]struct {
+		size    uint64
+		entries []pcvalEntry
+	}{
+		"whole table": {
+			size:    40,
+			entries: []pcvalEntry{{0, 0}, {4, 32}, {24, 0}, {26, 48}, {38, 0}},
+		},
+		"larger function": {
+			size:    1 << 40,
+			entries: []pcvalEntry{{0, 0}, {4, 32}, {24, 0}, {26, 48}, {38, 0}},
+		},
+		"entry ending at the function end": {
+			size:    24,
+			entries: []pcvalEntry{{0, 0}, {4, 32}},
+		},
+		"entry reaching past the function end": {
+			size:    25,
+			entries: []pcvalEntry{{0, 0}, {4, 32}, {24, 0}},
+		},
+		"empty function": {
+			size:    0,
+			entries: []pcvalEntry{{0, 0}},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			entries, err := funcPcvalEntries([]pcvalEntry{{1, 1}}, p, test.size)
+			require.NoError(t, err)
+			assert.Equal(t, test.entries, entries)
+		})
+	}
+
+	// An entry which does not advance the pc is an error.
+	data = encodePcvalTable([]int32{0, 32, 0}, []uint32{2, 0, 1})
+	p, ok = newPcval(data, 0, 2)
+	require.True(t, ok)
+	_, err := funcPcvalEntries(nil, p, 40)
+	require.ErrorContains(t, err, "does not advance")
+
+	// So is a pc which wraps around.
+	data = encodePcvalTable([]int32{0, 32, 0}, []uint32{2, math.MaxUint32, 1})
+	p, ok = newPcval(data, 0, math.MaxUint8)
+	require.True(t, ok)
+	p.pcEnd = math.MaxUint - 3
+	_, err = funcPcvalEntries(nil, p, math.MaxUint64)
+	require.ErrorContains(t, err, "does not advance")
+}
+
+// TestFuncPcvalEntriesLimit verifies that a function with more pcval entries than
+// the largest stack delta map holds is an error.
+func TestFuncPcvalEntriesLimit(t *testing.T) {
+	vals := make([]int32, maxStackDeltas)
+	quanta := make([]uint32, maxStackDeltas)
+	for i := range vals {
+		vals[i] = int32(i&1) * 8
+		quanta[i] = 1
+	}
+	p, ok := newPcval(encodePcvalTable(vals[:maxStackDeltas-1], quanta), 0, 2)
+	require.True(t, ok)
+	entries, err := funcPcvalEntries(nil, p, math.MaxUint64)
+	require.NoError(t, err)
+	assert.Len(t, entries, maxStackDeltas-1)
+
+	p, ok = newPcval(encodePcvalTable(vals, quanta), 0, 2)
+	require.True(t, ok)
+	_, err = funcPcvalEntries(nil, p, math.MaxUint64)
+	require.ErrorIs(t, err, errTooManyDeltas)
+}
+
+// TestParseGoPclntabSharedTable verifies that the stack deltas of a riscv64 Go
+// binary whose functions all share one long pcsp table cover only the code of
+// each function: their number is bounded by the size of the code.
+func TestParseGoPclntabSharedTable(t *testing.T) {
+	testsupport.RequireGeneratedTestFile(t, "testdata/helloworld.riscv64")
+	data, err := os.ReadFile("testdata/helloworld.riscv64")
+	require.NoError(t, err)
+	ef, err := pfelf.NewFile(bytes.NewReader(data), 0, false)
+	require.NoError(t, err)
+	section := ef.Section(".gopclntab")
+	require.NotNil(t, section)
+	g, err := NewGopclntab(ef)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, g.version, uint8(go1_18))
+	base := int(section.Offset)
+	pctab := data[base+int(g.pctabOffset) : base+int(g.pclnOffset)]
+	functab := data[base+int(g.pclnOffset):]
+	numFuncs := g.numFuncs
+	textStart, _ := g.getFuncMapEntry(0)
+	textEnd, _ := g.getFuncMapEntry(numFuncs)
+	funcOffs := make([]uintptr, numFuncs)
+	for i := range funcOffs {
+		_, funcOffs[i] = g.getFuncMapEntry(i)
+	}
+	require.NoError(t, g.Close())
+	require.NoError(t, ef.Close())
+
+	// The table at the offset 1 starts with the value 0 for one quantum, and
+	// continues with the values 8 and 0 in turn, one quantum each.
+	table := []byte{0x02, 0x01}
+	for len(table) < len(pctab)-8 {
+		table = append(table, 0x10, 0x01, 0x0f, 0x01)
+	}
+	clear(pctab)
+	copy(pctab[1:], table)
+	// Each function of Go 1.18 and later starts with its entry offset, name
+	// offset, argument size, deferreturn offset, and its pcsp, pcfile and
+	// pcln offsets.
+	for _, funcOff := range funcOffs {
+		fields := functab[funcOff:]
+		binary.LittleEndian.PutUint32(fields[16:], 1)
+		binary.LittleEndian.PutUint32(fields[20:], 0)
+	}
+	require.Greater(t, uint64(len(table)/2)*uint64(numFuncs), uint64(1)<<24)
+
+	ef, err = pfelf.NewFile(bytes.NewReader(data), 0, false)
+	require.NoError(t, err)
+	defer ef.Close()
+	ee := elfExtractor{
+		file:      ef,
+		hooks:     &extractionFilter{},
+		intervals: &sdtypes.IntervalData{},
+	}
+	require.NoError(t, ee.parseGoPclntab())
+
+	// Each delta is at an instruction of its function.
+	numDeltas := 0
+	for _, bb := range ee.intervals.Blocks {
+		for _, delta := range bb.Deltas {
+			require.Less(t, uint64(delta.Offset), bb.End-bb.Start)
+		}
+		numDeltas += len(bb.Deltas)
+	}
+	assert.Equal(t, int(ee.intervals.NumDeltas), numDeltas)
+	assert.LessOrEqual(t, uint64(numDeltas), uint64(textEnd-textStart)/2+uint64(numFuncs))
 }
