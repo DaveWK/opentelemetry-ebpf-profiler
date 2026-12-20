@@ -147,12 +147,10 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 		}
 		return ExecutableInfo{}, fmt.Errorf("failed to extract interval data: %w", err)
 	}
-	if len(intervalData.Blocks) == 0 {
-		ef, errx := elfRef.GetELF()
-		if errx != nil {
-			return ExecutableInfo{}, errx
-		}
-		intervalData = synthesizeIntervalData(ef)
+	if ef, errx := elfRef.GetELF(); errx == nil {
+		intervalData = synthesizeIntervalData(ef, intervalData)
+	} else if len(intervalData.Blocks) == 0 {
+		return ExecutableInfo{}, errx
 	}
 
 	// Also gather Libc info if applicable.
