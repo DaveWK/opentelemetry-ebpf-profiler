@@ -528,7 +528,18 @@ func addVDSOSyntheticRecordRiscv64(ef *pfelf.File, intervals *sdtypes.IntervalDa
 		if sym.Name == "__vdso_rt_sigreturn" && intervals.Find(addr) == nil {
 			// The signal return trampoline has always had an FDE with the
 			// signal frame augmentation, but make sure that it is known.
-			bb := sdtypes.BasicBlock{Start: addr, End: addr + sym.Size}
+			// Its symbol size is not trusted: the block ends at the end of
+			// the executable segment, or at the next block.
+			bbEnd := addr + min(sym.Size, end-addr)
+			for _, other := range intervals.Blocks {
+				if other.Start > addr {
+					bbEnd = min(bbEnd, other.Start)
+				}
+			}
+			if bbEnd == addr {
+				return true
+			}
+			bb := sdtypes.BasicBlock{Start: addr, End: bbEnd}
 			bb.Deltas.Add(0, sdtypes.UnwindInfoSignal)
 			intervals.Add(bb)
 			intervals.Sort()

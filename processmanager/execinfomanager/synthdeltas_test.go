@@ -9,9 +9,11 @@ import (
 	"os"
 	"testing"
 
+	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/nativeunwind/elfunwindinfo"
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
+	pmebpf "go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/support"
 
 	"github.com/stretchr/testify/require"
@@ -609,5 +611,54 @@ func TestSynthesizeRiscvDeltasRandom(t *testing.T) {
 				require.Failf(t, "invalid instruction", "size %d", insts[i].size)
 			}
 		}
+	}
+}
+
+// sigreturnTestEbpf is the eBPF interface for the loading of the stack deltas of
+// TestVDSORiscv64SigreturnSize.
+type sigreturnTestEbpf struct {
+	pmebpf.EbpfHandler
+}
+
+func (sigreturnTestEbpf) UpdateUnwindInfo(uint16, sdtypes.UnwindInfo) error {
+	return nil
+}
+
+func (sigreturnTestEbpf) UpdateExeIDToStackDeltas(host.FileID, []pmebpf.StackDelta,
+	[]pmebpf.StackDeltaPageDesc, uint64) (uint16, error) {
+	return support.StackDeltaBucketSmallest, nil
+}
+
+// TestVDSORiscv64SigreturnSize verifies that the block of a signal return
+// trampoline without an FDE ends at the next block, or at the end of the
+// executable segment, whatever the size of its symbol. See
+// testdata/vdso-sigreturn-riscv64.S.
+func TestVDSORiscv64SigreturnSize(t *testing.T) {
+	tests := map[string]struct {
+		start, end uint64
+	}{
+		// It ends where the FDE of __vdso_getcpu starts.
+		"vdso-sigreturn.riscv64": {start: 0x250, end: 0x260},
+		// It ends at the end of the executable segment.
+		"vdso-sigreturn-last.riscv64": {start: 0x260, end: 0x2a8},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			intervals := extractAndSynthesize(t, name)
+			bb := intervals.Find(test.start)
+			require.NotNil(t, bb)
+			require.Equal(t, sdtypes.BasicBlock{
+				Start:  test.start,
+				End:    test.end,
+				Deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoSignal}},
+			}, *bb)
+
+			state := &executableInfoManagerState{
+				ebpf:            sigreturnTestEbpf{},
+				unwindInfoIndex: map[sdtypes.UnwindInfo]uint16{},
+			}
+			_, err := state.loadDeltas(host.FileID(1), intervals)
+			require.NoError(t, err)
+		})
 	}
 }
