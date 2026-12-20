@@ -1029,6 +1029,11 @@ func readEhframe(ef *pfelf.File) (elfRegion, error) {
 func (ee *elfExtractor) walkFDEs(ef *pfelf.File, frames elfRegion, debugFrame bool) error {
 	var err error
 
+	if ef.Machine == elf.EM_RISCV {
+		// The DWARF register rules are not implemented for riscv64.
+		return nil
+	}
+
 	cieCache, err := lru.New[int64, *cieInfo](cieCacheSize, hashInt64)
 	if err != nil {
 		return err

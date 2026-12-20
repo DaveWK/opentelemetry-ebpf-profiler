@@ -4,6 +4,7 @@ BINARIES=helloworld \
 	helloworld.pie \
 	helloworld.stripped.pie \
 	helloworld.arm64 \
+	helloworld.riscv64 \
 	helloworld.linkexternal \
 	helloworld.linkexternal.stripped \
 	libdebuglink.so
@@ -27,6 +28,9 @@ helloworld.stripped.pie:
 
 helloworld.arm64:
 	GOARCH=arm64 $(GO_BINARY) build -o $@ helloworld.go
+
+helloworld.riscv64:
+	GOARCH=riscv64 $(GO_BINARY) build -o $@ helloworld.go
 
 helloworld.linkexternal:
 	CGO_ENABLED=1 GOTOOLCHAIN=go1.26.7 $(GO_BINARY) build -ldflags="-linkmode=external" -o $@ helloworld.go

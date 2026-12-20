@@ -4,6 +4,7 @@
 package elfunwindinfo
 
 import (
+	"debug/elf"
 	"fmt"
 	"math"
 	"testing"
@@ -132,6 +133,25 @@ func TestParseGoPclntab(t *testing.T) {
 			assert.NotEmpty(t, ee.intervals.Blocks)
 		})
 	}
+}
+
+// TestParseGoPclntabRiscv64 verifies that a riscv64 Go binary is accepted, but
+// yields no stack deltas as these are not implemented for riscv64.
+func TestParseGoPclntabRiscv64(t *testing.T) {
+	testsupport.RequireGeneratedTestFile(t, "testdata/helloworld.riscv64")
+	ef, err := pfelf.Open("testdata/helloworld.riscv64")
+	require.NoError(t, err)
+	defer ef.Close()
+	require.Equal(t, elf.EM_RISCV, ef.Machine)
+
+	ee := elfExtractor{
+		file:      ef,
+		hooks:     &extractionFilter{},
+		intervals: &sdtypes.IntervalData{},
+	}
+	err = ee.parseGoPclntab()
+	require.NoError(t, err)
+	assert.Empty(t, ee.intervals.Blocks)
 }
 
 func TestTextStart(t *testing.T) {

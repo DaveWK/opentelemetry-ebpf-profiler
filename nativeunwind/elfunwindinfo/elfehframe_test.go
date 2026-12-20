@@ -122,6 +122,26 @@ func TestEhFrame(t *testing.T) {
 	}
 }
 
+// TestEhFrameRiscv64 verifies that the .eh_frame of a riscv64 ELF is not
+// processed, as the DWARF register rules are not implemented for riscv64.
+func TestEhFrameRiscv64(t *testing.T) {
+	ef, err := pfelf.Open("testdata/test.so")
+	require.NoError(t, err)
+	defer ef.Close()
+
+	// The CIE and FDE formats do not depend on the machine.
+	ef.Machine = elf.EM_RISCV
+
+	ee := elfExtractor{
+		file:      ef,
+		intervals: &sdtypes.IntervalData{},
+		hooks:     &extractionFilter{},
+	}
+	err = ee.parseEHFrame()
+	require.NoError(t, err)
+	assert.Empty(t, ee.intervals.Blocks)
+}
+
 func TestParseCIE(t *testing.T) {
 	tests := map[string]struct {
 		data       []byte

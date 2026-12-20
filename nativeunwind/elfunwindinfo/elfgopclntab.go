@@ -856,6 +856,11 @@ func resolveFunctionUnwindInfo(r libpf.ViewAtReader, g *Gopclntab, arch elf.Mach
 // Parse Golang .gopclntab spdelta tables and try to produce minified intervals
 // by using large frame pointer ranges when possible
 func (ee *elfExtractor) parseGoPclntab() error {
+	if ee.file.Machine == elf.EM_RISCV {
+		// The pclntab based unwind rules are not implemented for riscv64.
+		return nil
+	}
+
 	g, err := NewGopclntab(ee.file)
 	if errors.Is(err, errNoPclntab) {
 		return nil
