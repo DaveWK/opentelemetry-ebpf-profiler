@@ -323,6 +323,116 @@ func TestVDSORiscv64Wrap(t *testing.T) {
 	}, *wrap)
 }
 
+// TestVDSORiscv64GiveUp verifies where the stack delta synthesis ends a code
+// path, and that all instructions of a function which does something untracked
+// get the invalid stack delta. See testdata/vdso-edge-riscv64.S.
+func TestVDSORiscv64GiveUp(t *testing.T) {
+	const sp = support.UnwindRegSp
+	// raSaved returns the unwind info of a frame which has saved ra only.
+	raSaved := func(frameSize int32) sdtypes.UnwindInfo {
+		return sdtypes.UnwindInfo{
+			BaseReg:    sp,
+			Param:      frameSize,
+			AuxBaseReg: support.UnwindRegCfa,
+			AuxParam:   -8,
+		}
+	}
+	lr := sdtypes.UnwindInfoLR
+	invalid := sdtypes.UnwindInfoInvalid
+
+	intervals := extractAndSynthesize(t, "vdso-edge.riscv64")
+
+	// The unwind info of each instruction, or nil if it has no stack delta.
+	expected := []struct {
+		addr uint64
+		info *sdtypes.UnwindInfo
+	}{
+		// __vdso_trap: the path which does not branch ends at 'ebreak'
+		{0x1010, &lr},
+		{0x1012, new(riscvDelta(sp, 32, 0, 0))},
+		{0x1014, new(raSaved(32))},
+		{0x1016, new(raSaved(32))},
+		// internal: it is not reached with the frame of __vdso_trap
+		{0x1018, &lr},
+		{0x101a, &lr},
+		{0x101c, &lr},
+		// __vdso_trap continues
+		{0x101e, new(raSaved(32))},
+		{0x1022, new(raSaved(32))},
+		{0x1024, new(riscvDelta(sp, 32, 0, 0))},
+		{0x1026, &lr},
+		{0x1028, nil},
+
+		// __vdso_unimp: 'unimp' is reached by the branch
+		{0x1034, new(raSaved(32))},
+		{0x1036, new(raSaved(32))},
+		{0x1038, new(riscvDelta(sp, 32, 0, 0))},
+		{0x103a, &lr},
+		{0x103c, new(raSaved(32))},
+		// __vdso_after_unimp
+		{0x1040, &lr},
+		{0x1042, &lr},
+
+		// __vdso_altlink: the call with the link register t0
+		{0x1050, &invalid},
+		{0x1054, &invalid},
+		{0x1056, &invalid},
+		{0x1058, &invalid},
+		{0x105a, &invalid},
+		// save_helper is not followed
+		{0x105c, nil},
+		{0x105e, nil},
+		{0x1060, nil},
+
+		// __vdso_raclobber: ra is overwritten, and it is not saved
+		{0x1070, &invalid},
+		{0x1072, &invalid},
+		{0x1074, &invalid},
+		{0x1076, &invalid},
+
+		// __vdso_pop: the stack pointer is above the CFA
+		{0x1080, &invalid},
+		{0x1082, &invalid},
+		{0x1084, &invalid},
+
+		// __vdso_fall: it reaches __vdso_after_fall with its frame
+		{0x1090, &invalid},
+		{0x1092, &invalid},
+		{0x1094, &invalid},
+		// __vdso_after_fall
+		{0x1098, &lr},
+		{0x109a, &lr},
+
+		// __vdso_tail: it reaches callee without a frame
+		{0x10a0, &lr},
+		// callee
+		{0x10a2, &lr},
+		{0x10a4, new(riscvDelta(sp, 16, 0, 0))},
+		{0x10a6, new(raSaved(16))},
+		{0x10aa, new(raSaved(16))},
+		{0x10ac, new(riscvDelta(sp, 16, 0, 0))},
+		{0x10ae, &lr},
+		{0x10b0, nil},
+	}
+
+	for _, e := range expected {
+		bb := intervals.Find(e.addr)
+		if e.info == nil {
+			require.Nilf(t, bb, "address %#x", e.addr)
+			continue
+		}
+		require.NotNilf(t, bb, "address %#x", e.addr)
+		var info sdtypes.UnwindInfo
+		for _, delta := range bb.Deltas {
+			if bb.Start+uint64(delta.Offset) > e.addr {
+				break
+			}
+			info = delta.Info
+		}
+		require.Equalf(t, *e.info, info, "address %#x", e.addr)
+	}
+}
+
 // riscvRandomInst returns the encoding of a random RISC-V instruction. The
 // instructions which the stack delta synthesis follows and tracks are
 // generated more often than others, and so are the register operands and the
