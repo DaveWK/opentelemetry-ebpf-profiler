@@ -15,16 +15,20 @@ ifeq ($(NATIVE_ARCH),x86_64)
 NATIVE_ARCH := amd64
 else ifneq (,$(filter $(NATIVE_ARCH),aarch64 arm64))
 NATIVE_ARCH := arm64
+else ifeq ($(NATIVE_ARCH),riscv64)
+NATIVE_ARCH := riscv64
 else
 $(error Unsupported architecture: $(NATIVE_ARCH))
 endif
 
-# Valid values are: amd64, arm64.
+# Valid values are: amd64, arm64, riscv64.
 TARGET_ARCH ?= $(NATIVE_ARCH)
 ifeq ($(TARGET_ARCH),arm64)
 ARCH_PREFIX := aarch64
 else ifeq ($(TARGET_ARCH),amd64)
 ARCH_PREFIX := x86_64
+else ifeq ($(TARGET_ARCH),riscv64)
+ARCH_PREFIX := riscv64
 else
 $(error Unsupported architecture: $(TARGET_ARCH))
 endif
