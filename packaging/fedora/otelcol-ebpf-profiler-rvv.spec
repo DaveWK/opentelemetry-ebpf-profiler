@@ -73,8 +73,11 @@ ExclusiveArch:  riscv64
 %if %{with rvv}
 # Both variants install /usr/bin/otelcol-ebpf-profiler. A distinct name for
 # the rvv binary's debug file keeps the two debuginfo packages from
-# conflicting. Per-subpackage debuginfo matches debug files by the default
-# name only, and this spec has no subpackages, so do without it.
+# conflicting. The suffix replaces the default one of _unique_debug_names,
+# which is turned off so that find-debuginfo gets one suffix only.
+# Per-subpackage debuginfo matches debug files by the default name only, and
+# this spec has no subpackages, so do without it.
+%undefine _unique_debug_names
 %global _find_debuginfo_opts --unique-debug-suffix "-rvv-%{VERSION}-%{RELEASE}.%{_arch}"
 %undefine _debuginfo_subpackages
 %endif

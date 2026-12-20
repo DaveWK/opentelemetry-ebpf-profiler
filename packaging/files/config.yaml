@@ -1,9 +1,9 @@
 # Example configuration for otelcol-ebpf-profiler.
 #
 # The profiling receiver samples every process on the host with eBPF and the
-# OTLP exporter sends the profiles over gRPC to an OTLP endpoint on this host
-# (for example a local OpenTelemetry Collector or a profiling backend that
-# accepts OTLP profiles). Change the endpoint to send them elsewhere.
+# otlp_grpc exporter sends the profiles over OTLP gRPC to an endpoint on this
+# host (for example a local OpenTelemetry Collector or a profiling backend
+# that accepts OTLP profiles). Change the endpoint to send them elsewhere.
 #
 # Profiles are still a development signal in the collector: the systemd unit
 # starts the collector with --feature-gates=+service.profilesSupport.
@@ -23,7 +23,7 @@ processors:
       hostname_sources: [os]
 
 exporters:
-  otlp:
+  otlp_grpc:
     endpoint: localhost:4317
     tls:
       insecure: true
@@ -48,4 +48,4 @@ service:
     profiles:
       receivers: [profiling]
       processors: [resource_detection]
-      exporters: [otlp]
+      exporters: [otlp_grpc]

@@ -64,13 +64,15 @@ zicntr zicond zicsr zifencei zihintpause zihpm zfh zba zbb zbc zbs zkt zvfh
 zvkt` and no Zfa, Zcb, Zimop, Zcmop, Zawrs or Zvbb. What matters is the code
 Go emits, and [`check-isa.py`](check-isa.py) shows that it stays inside the
 K1's list. Counts for the collector built with Go 1.27.5 (instructions that
-need an extension beyond RV64GC):
+need an extension beyond RV64GC). The Zba and Zbb counts of the `rva23u64`
+build differ by a few dozen between the Fedora, Arch and Nix builds, which
+link differently:
 
 | Extension | `rva20u64` build | `rva23u64` build |
 |---|---|---|
 | V | 213, in the 5 routines, behind the run-time check | 213, the same instructions, no check |
-| Zba | 0 | 13689 |
-| Zbb | 43 (`cpop` behind the run-time check) | 14494 |
+| Zba | 0 | about 13,700 |
+| Zbb | 43 (`cpop` behind the run-time check) | about 14,500 |
 | Zbs | 0 | 0 |
 | Zicond | 0 | 26, in RSA and ML-DSA code |
 | anything else | 0 | 0 |
@@ -230,9 +232,20 @@ NixOS module; on NixOS add the package to `systemd.packages` and provide
 Install on riscv64:
 
 ```sh
-nix profile install \
+nix profile add \
     github:DaveWK/opentelemetry-ebpf-profiler/riscv64#otelcol-ebpf-profiler
 ```
+
+The two packages install the same files, so a profile holds one of them. To
+switch, remove one by name and add the other:
+
+```sh
+nix profile remove otelcol-ebpf-profiler
+nix profile add \
+    github:DaveWK/opentelemetry-ebpf-profiler/riscv64#otelcol-ebpf-profiler-rvv
+```
+
+On NixOS, put the other package in `systemd.packages` and rebuild.
 
 ## Arch Linux RISC-V
 
@@ -249,6 +262,20 @@ makepkg --printsrcinfo > .SRCINFO
 ```
 
 Install: `sudo pacman -U otelcol-ebpf-profiler-0.166.0.*-riscv64.pkg.tar.zst`
+
+### Switching between the variants on Arch
+
+Each package conflicts with the other, so installing one with `pacman -U` (or
+`pacman -S` from a repository) offers to remove the other; answer `y`. The
+service stays enabled, but pacman saves an edited configuration as
+`config.yaml.pacsave` and installs the example; put yours back and restart:
+
+```sh
+sudo pacman -U otelcol-ebpf-profiler-rvv-0.166.0.*-riscv64.pkg.tar.zst
+sudo mv /etc/otelcol-ebpf-profiler/config.yaml.pacsave \
+    /etc/otelcol-ebpf-profiler/config.yaml
+sudo systemctl restart otelcol-ebpf-profiler.service
+```
 
 ## Running
 

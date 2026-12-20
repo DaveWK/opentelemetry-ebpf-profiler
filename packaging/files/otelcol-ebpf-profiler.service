@@ -20,10 +20,12 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 # Kernel interfaces, read-only. Not ProtectKernelTunables=yes: that also hides
-# /proc/kallsyms, which the profiler reads for kernel symbols. Under /sys it
+# /proc/kallsyms, which the profiler reads for kernel symbols. These are the
+# paths ProtectKernelTunables=yes makes read-only (systemd 262,
+# src/core/namespace.c), and /proc/kcore is hidden below. Under /sys it
 # reads the BTF (/sys/kernel/btf), module build IDs (/sys/module), the online
 # CPUs and the tracepoint IDs in tracefs (/sys/kernel/tracing); it writes none.
-ReadOnlyPaths=/proc/sys -/proc/sysrq-trigger -/proc/acpi -/proc/fs -/proc/irq -/proc/latency_stats -/proc/timer_stats /sys
+ReadOnlyPaths=-/proc/acpi -/proc/apm -/proc/asound -/proc/bus -/proc/fs -/proc/irq -/proc/latency_stats -/proc/mtrr -/proc/scsi -/proc/sys -/proc/sysrq-trigger -/proc/timer_stats /sys
 # With obi_process_ctx enabled the receiver pins maps under bpf_fs_root.
 ReadWritePaths=-/sys/fs/bpf
 InaccessiblePaths=-/proc/kcore
