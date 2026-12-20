@@ -1113,7 +1113,7 @@ _Static_assert(sizeof(struct StackDeltaMeta) == 12, "StackDeltaMeta must pack to
 // UNWIND_COMMAND_GO_ASMCGOCALL is for the part of runtime.asmcgocall which has
 // pushed the g and the stack depth it returns to, and
 // UNWIND_COMMAND_GO_MORESTACK is for all of runtime.morestack.
-// Unwind the part of runtime.systemstack which has its frame
+// Unwind the parts of runtime.systemstack and runtime.asmcgocall which have their frame
 #define UNWIND_COMMAND_GO_SYSTEMSTACK (STACK_DELTA_NATIVE_COMMAND_BIT | 7)
 // Unwind runtime.mcall
 #define UNWIND_COMMAND_GO_MCALL       (STACK_DELTA_NATIVE_COMMAND_BIT | 8)

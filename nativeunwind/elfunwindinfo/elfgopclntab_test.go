@@ -228,7 +228,7 @@ func TestRiscv64SwitchFunc(t *testing.T) {
 			ok: true,
 			deltas: sdtypes.StackDeltaArray{
 				{Offset: 0, Info: lr},
-				{Offset: 8, Info: frame8},
+				{Offset: 8, Info: sdtypes.UnwindInfoGoSystemstack},
 				{Offset: 68, Info: sdtypes.UnwindInfoGoAsmcgocall},
 				{Offset: 124, Info: lr},
 			},
@@ -239,7 +239,7 @@ func TestRiscv64SwitchFunc(t *testing.T) {
 			ok: true,
 			deltas: sdtypes.StackDeltaArray{
 				{Offset: 0, Info: lr},
-				{Offset: 6, Info: frame8},
+				{Offset: 6, Info: sdtypes.UnwindInfoGoSystemstack},
 				{Offset: 56, Info: sdtypes.UnwindInfoGoAsmcgocall},
 				{Offset: 94, Info: lr},
 				{Offset: 98, Info: frame8},
@@ -433,7 +433,7 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 	lr := sdtypes.UnwindInfoLR
 	vdsoCall := []sdtypes.UnwindInfo{lr, riscv64FrameInfo(48), sdtypes.UnwindInfoGoVdsocall,
 		lr, riscv64FrameInfo(48), lr}
-	asmcgocall := []sdtypes.UnwindInfo{lr, riscv64FrameInfo(8),
+	asmcgocall := []sdtypes.UnwindInfo{lr, sdtypes.UnwindInfoGoSystemstack,
 		sdtypes.UnwindInfoGoAsmcgocall, lr}
 	switchFuncs := map[string][][]sdtypes.UnwindInfo{
 		"runtime.morestack": {{sdtypes.UnwindInfoGoMorestack}},
@@ -443,7 +443,8 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 		"runtime.nanotime1": {vdsoCall},
 		"runtime.walltime":  {vdsoCall},
 		"runtime.asmcgocall": {asmcgocall,
-			append(append([]sdtypes.UnwindInfo{}, asmcgocall...), asmcgocall[1:]...)},
+			append(append([]sdtypes.UnwindInfo{}, asmcgocall...), riscv64FrameInfo(8),
+				sdtypes.UnwindInfoGoAsmcgocall, lr)},
 	}
 	found := map[string]int{}
 	for i := 0; i < g.numFuncs; i++ {

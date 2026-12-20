@@ -49,7 +49,7 @@ var UnwindInfoGoMorestack = UnwindInfo{Flags: support.UnwindFlagCommand,
 }
 
 // UnwindInfoGoSystemstack is the stack delta info for the part of runtime.systemstack
-// which has its frame on RISC-V.
+// and of runtime.asmcgocall which has its frame on RISC-V.
 var UnwindInfoGoSystemstack = UnwindInfo{Flags: support.UnwindFlagCommand,
 	Param: support.UnwindCommandGoSystemstack,
 }

@@ -430,18 +430,21 @@ go_load_g_ctx(GoRuntimeOffsets *offs, UnwindState *state, u8 *scratch, GoRuntime
   return ERR_OK;
 }
 
-// go_unwind_g0_switch unwinds runtime.morestack, runtime.mcall and the part of
-// runtime.systemstack which has its frame.
+// go_unwind_g0_switch unwinds runtime.morestack, runtime.mcall and the parts of
+// runtime.systemstack and runtime.asmcgocall which have their frame.
 //
-// All three switch to the g0 stack by loading g0.sched.sp, which does not change
+// All four switch to the g0 stack by loading g0.sched.sp, which does not change
 // while the function they call there runs. morestack calls it after it pushed
 // 8 bytes, mcall after it pushed 16 bytes of which the second word is the g it
-// switched from, and systemstack right there. That stack pointer tells that the
+// switched from, systemstack right there, and asmcgocall after it pushed 16
+// bytes, which go_unwind_asmcgocall unwinds. That stack pointer tells that the
 // switch was done, as nothing else on the g0 stack has it. The goroutine is
 // m.curg, and its context is in g.sched: morestack saves the pc, sp and lr of
 // the function which called it, mcall the pc and sp of its caller, and
-// gosave_systemstack_switch the sp of systemstack, whose frame of 8 bytes holds
-// its return address.
+// gosave_systemstack_switch the sp of systemstack and asmcgocall, whose frame
+// of 8 bytes holds the return address. UNWIND_COMMAND_GO_SYSTEMSTACK is for
+// both of these. asmcgocall of Go 1.27 runs on a thread without a g with s11
+// zero, and does not switch then.
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L199-L246
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L286-L324
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L379-L401
@@ -464,6 +467,11 @@ go_load_g_ctx(GoRuntimeOffsets *offs, UnwindState *state, u8 *scratch, GoRuntime
 static inline EBPF_INLINE ErrorCode
 go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
 {
+  if (command == UNWIND_COMMAND_GO_SYSTEMSTACK && !state->s11) {
+    // asmcgocall on a thread without a g.
+    return go_unwind_systemstack_frame(state, state->sp);
+  }
+
   GoRuntimeOffsets *offs = &record->goOffsets;
   ErrorCode err          = go_validate_runtime_offsets(offs);
   if (err != ERR_OK) {
@@ -497,7 +505,7 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
 
   if (!switched) {
     if (command == UNWIND_COMMAND_GO_SYSTEMSTACK) {
-      // The frame is on the stack which systemstack was called on.
+      // The frame is on the stack which the function was called on.
       return go_unwind_systemstack_frame(state, sp);
     }
     if (ctx.g != ctx.m_g0) {

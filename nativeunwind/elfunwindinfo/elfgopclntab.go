@@ -991,16 +991,17 @@ var riscv64SwitchFuncs = map[string][]riscv64SwitchFunc{
 	}},
 	// The frame of 8 bytes is set up, the stacks are switched, and 16 bytes are
 	// pushed for the call of the C function. The stack pointer is loaded and the
-	// frame removed for the return.
+	// frame removed for the return. The stacks are switched as systemstack does,
+	// and the load of the g0 stack pointer is the last instruction with the frame.
 	"runtime.asmcgocall": {{
 		pcsp: []int32{0, 8, 24, 16},
-		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, riscv64FrameInfo(8),
+		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, sdtypes.UnwindInfoGoSystemstack,
 			sdtypes.UnwindInfoGoAsmcgocall, sdtypes.UnwindInfoLR},
 	}, {
 		// Go 1.27 adds the same for a thread without a g, which does not switch
 		// stacks. That code follows the return, and is reached with the frame.
 		pcsp: []int32{0, 8, 24, 16, 24, 40, 32},
-		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, riscv64FrameInfo(8),
+		infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, sdtypes.UnwindInfoGoSystemstack,
 			sdtypes.UnwindInfoGoAsmcgocall, sdtypes.UnwindInfoLR, riscv64FrameInfo(8),
 			sdtypes.UnwindInfoGoAsmcgocall, sdtypes.UnwindInfoLR},
 	}},
