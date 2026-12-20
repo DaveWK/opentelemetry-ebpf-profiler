@@ -1008,15 +1008,16 @@ var riscv64SwitchFuncs = map[string][]riscv64SwitchFunc{
 	// The frame of 48 bytes is set up, the stacks are switched, and 24 bytes are
 	// pushed for the call of the vDSO. The stack pointer is loaded and the frame
 	// removed for the return. The system call which is made without a vDSO follows
-	// the return, and is reached with the frame. The instruction between the load
-	// of the g0 stack pointer and the push is not described.
+	// the return, and is reached with the frame. The load of the g0 stack pointer
+	// is the last instruction before the push which has the frame of 48 bytes in
+	// the table: there the stack pointer is no longer the frame.
 	"runtime.nanotime1": riscv64VdsoCallFunc,
 	"runtime.walltime":  riscv64VdsoCallFunc,
 }
 
 var riscv64VdsoCallFunc = []riscv64SwitchFunc{{
 	pcsp: []int32{0, 48, 72, 24, 72, 24},
-	infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, riscv64FrameInfo(48),
+	infos: []sdtypes.UnwindInfo{sdtypes.UnwindInfoLR, sdtypes.UnwindInfoGoVdsosetup,
 		sdtypes.UnwindInfoGoVdsocall, sdtypes.UnwindInfoLR, riscv64FrameInfo(48),
 		sdtypes.UnwindInfoLR},
 }}

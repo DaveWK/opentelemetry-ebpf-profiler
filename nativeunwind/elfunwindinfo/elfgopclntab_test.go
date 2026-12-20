@@ -253,7 +253,7 @@ func TestRiscv64SwitchFunc(t *testing.T) {
 			ok: true,
 			deltas: sdtypes.StackDeltaArray{
 				{Offset: 0, Info: lr},
-				{Offset: 6, Info: frame48},
+				{Offset: 6, Info: sdtypes.UnwindInfoGoVdsosetup},
 				{Offset: 70, Info: sdtypes.UnwindInfoGoVdsocall},
 				{Offset: 162, Info: lr},
 				{Offset: 166, Info: frame48},
@@ -431,7 +431,7 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 	// save. Go 1.27 adds the code for a thread without a g to asmcgocall, and
 	// the wrapper for the calls with the other ABI has its name.
 	lr := sdtypes.UnwindInfoLR
-	vdsoCall := []sdtypes.UnwindInfo{lr, riscv64FrameInfo(48), sdtypes.UnwindInfoGoVdsocall,
+	vdsoCall := []sdtypes.UnwindInfo{lr, sdtypes.UnwindInfoGoVdsosetup, sdtypes.UnwindInfoGoVdsocall,
 		lr, riscv64FrameInfo(48), lr}
 	asmcgocall := []sdtypes.UnwindInfo{lr, sdtypes.UnwindInfoGoSystemstack,
 		sdtypes.UnwindInfoGoAsmcgocall, lr}

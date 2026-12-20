@@ -702,17 +702,25 @@ unwind_failure:
   return ERR_GO_ASMCGOCALL_UNWIND_FAILURE;
 }
 
-// go_unwind_vdsocall unwinds the part of runtime.nanotime1 and runtime.walltime
-// which calls the vDSO: on the g0 stack if they were called on a goroutine, and
-// on the stack they were called on otherwise. Their own stack pointer is kept
-// in s2 meanwhile. Their frame of 48 bytes at that stack pointer holds their
-// return address. They do not change g.
+// go_unwind_vdsocall unwinds runtime.nanotime1 and runtime.walltime from the
+// setup of their frame of 48 bytes to its removal, but not the system call
+// which they make without a vDSO, whose frame is at the stack pointer. They
+// call the vDSO on the g0 stack if they were called on a goroutine, and on the
+// stack they were called on otherwise. Before they load the g0 stack pointer
+// they keep their own stack pointer in s2 until the end. Their frame holds
+// their return address. They do not change g.
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/sys_linux_riscv64.s#L202-L271
 // https://github.com/golang/go/blob/go1.26.0/src/runtime/sys_linux_riscv64.s#L274-L348
 //
+// UNWIND_COMMAND_GO_VDSOSETUP is for the code before the push of 24 bytes for
+// the call of the vDSO: the frame is at the stack pointer while that is in the
+// stack of g, and else at s2. UNWIND_COMMAND_GO_VDSOCALL is for the rest: the
+// frame is at s2.
+//
 // s2 is not restored when the frames of the vDSO are unwound. It is used only
 // if it is an address in the stack of g, which must be a g of its m.
-static inline EBPF_INLINE ErrorCode go_unwind_vdsocall(PerCPURecord *record, UnwindState *state)
+static inline EBPF_INLINE ErrorCode
+go_unwind_vdsocall(PerCPURecord *record, UnwindState *state, u32 command)
 {
   GoRuntimeOffsets *offs = &record->goOffsets;
   ErrorCode err          = go_validate_runtime_offsets(offs);
@@ -732,10 +740,13 @@ static inline EBPF_INLINE ErrorCode go_unwind_vdsocall(PerCPURecord *record, Unw
     return ERR_GO_RUNTIME_LOAD_FAILURE;
   }
 
-  u64 pc, sp = state->s2;
-  if (sp < stack[0] || sp >= stack[1] || (sp & 7)) {
-    DEBUG_PRINT("vdsocall: s2 is not in the stack of g");
-    return ERR_GO_RUNTIME_LOAD_FAILURE;
+  u64 pc, sp = state->sp;
+  if (command != UNWIND_COMMAND_GO_VDSOSETUP || sp < stack[0] || sp >= stack[1]) {
+    sp = state->s2;
+    if (sp < stack[0] || sp >= stack[1] || (sp & 7)) {
+      DEBUG_PRINT("vdsocall: s2 is not in the stack of g");
+      return ERR_GO_RUNTIME_LOAD_FAILURE;
+    }
   }
   if (bpf_probe_read_user(&pc, sizeof(pc), (void *)sp) || !pc) {
     DEBUG_PRINT("vdsocall: failed to read the return address");

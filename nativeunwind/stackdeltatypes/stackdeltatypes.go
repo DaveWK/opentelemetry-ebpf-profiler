@@ -65,6 +65,12 @@ var UnwindInfoGoVdsocall = UnwindInfo{Flags: support.UnwindFlagCommand,
 	Param: support.UnwindCommandGoVdsocall,
 }
 
+// UnwindInfoGoVdsosetup is the stack delta info for the part of runtime.nanotime1 and
+// runtime.walltime which sets up the call of the vDSO on RISC-V.
+var UnwindInfoGoVdsosetup = UnwindInfo{Flags: support.UnwindFlagCommand,
+	Param: support.UnwindCommandGoVdsosetup,
+}
+
 // UnwindInfoLR contains the description to unwind ARM64 function without a frame (LR only).
 // It is also used for RISC-V, where the AuxParam of the link register rule is the CFA
 // offset of the saved frame pointer: with zero, as here, the frame pointer is not changed.

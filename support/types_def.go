@@ -205,6 +205,7 @@ const (
 	UnwindCommandGoSystemstack int32 = C.UNWIND_COMMAND_GO_SYSTEMSTACK
 	UnwindCommandGoMcall       int32 = C.UNWIND_COMMAND_GO_MCALL
 	UnwindCommandGoVdsocall    int32 = C.UNWIND_COMMAND_GO_VDSOCALL
+	UnwindCommandGoVdsosetup   int32 = C.UNWIND_COMMAND_GO_VDSOSETUP
 
 	// UnwindDeref handling from the C header file
 	UnwindDerefMask       int32 = C.UNWIND_DEREF_MASK
