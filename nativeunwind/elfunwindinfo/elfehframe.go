@@ -311,6 +311,9 @@ const (
 	regExprRegDeref    uleb128 = 257
 	regExprRegRegDeref uleb128 = 258
 	regExprReg         uleb128 = 259
+	// regExprUnknown is an expression which is not understood. Only the
+	// RISC-V rules use it.
+	regExprUnknown uleb128 = 260
 )
 
 // sigretCodeMap contains the per-machine trampoline to call rt_sigreturn syscall.
@@ -469,6 +472,18 @@ func (reg *vmReg) expression(expr []dwarfExpression) error {
 	return nil
 }
 
+// unknownExpression handles a rule of the register which is an expression that is
+// not understood. On RISC-V the register is marked with it, and the stack delta
+// of a CFA or a return address with such a rule is invalid. On the other
+// architectures the register keeps the rule it has: the previous rule if the
+// expression has an unsupported operation, and an undefined value otherwise.
+func (reg *vmReg) unknownExpression() {
+	if reg.arch == elf.EM_RISCV {
+		reg.reg = regExprUnknown
+		reg.off = 0
+	}
+}
+
 // vmRegs contains the dwarf virtual machine registers we track
 type vmRegs struct {
 	arch elf.Machine
@@ -609,14 +624,20 @@ func (st *state) step(r *reader) error {
 			}
 			if err != nil {
 				log.Debugf("DWARF expression error (CFA): %v", err)
+				st.cur.cfa.unknownExpression()
 			}
 		case cfaExpression:
 			reg := r.uleb()
 			expr, err := r.expression()
-			if r := st.cur.reg(reg); err == nil && r != nil {
-				err = r.expression(expr)
-				if err != nil && reg == x86RegRBP {
-					log.Debugf("DWARF expression error (RBP): %v", err)
+			if r := st.cur.reg(reg); r != nil {
+				if err == nil {
+					err = r.expression(expr)
+					if err != nil && reg == x86RegRBP {
+						log.Debugf("DWARF expression error (RBP): %v", err)
+					}
+				}
+				if err != nil {
+					r.unknownExpression()
 				}
 			}
 		case cfaOffsetExtendedSf:
@@ -632,7 +653,11 @@ func (st *state) step(r *reader) error {
 			st.rule(r.uleb(), regCFAVal, r.sleb())
 		case cfaValExpression:
 			// Not really supported, just mark the register undefined
-			st.rule(r.uleb(), regUndefined, 0)
+			reg := r.uleb()
+			st.rule(reg, regUndefined, 0)
+			if r := st.cur.reg(reg); r != nil {
+				r.unknownExpression()
+			}
 			if _, err := r.Discard(int(r.uleb())); err != nil {
 				return err
 			}

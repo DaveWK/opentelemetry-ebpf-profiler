@@ -183,6 +183,18 @@ func TestEhFrameRiscv64(t *testing.T) {
 		0x86c: delta(sp, 32, lr, -32, 0),
 		// asm_ra_in_t0: RA in another register is not supported
 		0x882: sdtypes.UnwindInfoInvalid,
+		// asm_cfa_vlenb: a CFA expression with an unsupported operation is
+		// not replaced by the previous CFA rule
+		0x894: delta(sp, 16, cfa, -8, 0),
+		0x898: sdtypes.UnwindInfoInvalid,
+		0x8a0: delta(sp, 16, cfa, -8, 0),
+		// asm_cfa_expr: an unmatched CFA expression is not the end of the stack
+		0x8b2: sdtypes.UnwindInfoInvalid,
+		0x8bc: sdtypes.UnwindInfoLR,
+		// asm_ra_expr: neither is an RA with an expression
+		0x8c2: delta(sp, 16, lr, 0, 0),
+		0x8c4: sdtypes.UnwindInfoInvalid,
+		0x8ca: delta(sp, 16, cfa, -8, 0),
 	}
 
 	ef, err := pfelf.Open("testdata/libehframe.riscv64.so")
@@ -200,7 +212,20 @@ func TestEhFrameRiscv64(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, len(res), tester.found)
 
-	// asm_sigreturn is detected by its code, and asm_sigframe by the signal
+	// asm_ra_expr: the RA with a value expression follows the one with an
+	// address expression, and neither has a stack delta of its own.
+	bb := ee.intervals.Find(0x8c8)
+	require.NotNil(t, bb)
+	assert.Equal(t, uint64(0x8c0), bb.Start)
+	assert.Equal(t, sdtypes.StackDeltaArray{
+		{Offset: 0, Info: sdtypes.UnwindInfoLR},
+		{Offset: 2, Info: delta(sp, 16, lr, 0, 0)},
+		{Offset: 4, Info: sdtypes.UnwindInfoInvalid},
+		{Offset: 0xa, Info: delta(sp, 16, cfa, -8, 0)},
+		{Offset: 0xc, Info: delta(sp, 16, lr, 0, 0)},
+		{Offset: 0xe, Info: sdtypes.UnwindInfoLR},
+	}, bb.Deltas)
+
 	// frame augmentation of its CIE. Their adjacent blocks are merged.
 	for _, addr := range []uint64{0x830, 0x840} {
 		bb := ee.intervals.Find(addr)

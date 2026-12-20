@@ -84,7 +84,9 @@ func (regs *vmRegs) regRISCV(ndx uleb128) *vmReg {
 // getUnwindInfo riscv64 specific part
 func (regs *vmRegs) getUnwindInfoRISCV() sdtypes.UnwindInfo {
 	// An undefined CFA or RA marks entry point / end-of-stack functions.
-	// glibc does so for _start and for the thread start function.
+	// glibc does so for _start and for the thread start function. A CFA or
+	// RA given by an expression which is not understood is not undefined:
+	// it is regExprUnknown, which is invalid below.
 	if regs.cfa.reg == regUndefined || regs.ra.reg == regUndefined {
 		return sdtypes.UnwindInfoStop
 	}
