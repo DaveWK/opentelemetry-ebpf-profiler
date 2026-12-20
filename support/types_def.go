@@ -186,6 +186,7 @@ const (
 	UnwindRegX86R15  uint8 = C.UNWIND_REG_X86_R15
 	UnwindRegX86RDI  uint8 = C.UNWIND_REG_X86_RDI
 	UnwindRegX86R8   uint8 = C.UNWIND_REG_X86_R8
+	UnwindRegRiscvS2 uint8 = C.UNWIND_REG_RISCV_S2
 
 	// UnwindFlag values from the C header file
 	UnwindFlagCommand  uint8 = C.UNWIND_FLAG_COMMAND

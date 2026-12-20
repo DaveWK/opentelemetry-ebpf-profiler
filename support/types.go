@@ -413,6 +413,7 @@ const (
 	UnwindRegX86R15  uint8 = 0xc
 	UnwindRegX86RDI  uint8 = 0x7
 	UnwindRegX86R8   uint8 = 0x8
+	UnwindRegRiscvS2 uint8 = 0x6
 
 	UnwindFlagCommand  uint8 = 0x1
 	UnwindFlagFrame    uint8 = 0x2

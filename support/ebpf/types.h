@@ -741,6 +741,13 @@ typedef struct UnwindState {
       u64 rax, rdi, r8, r9, r11, r13, r15;
 #elif defined(__aarch64__)
       u64 r20, r22, r28;
+#elif defined(__riscv)
+      // s11 is the g register of Go, and s2 keeps the stack pointer of the Go
+      // runtime functions which call the vDSO on the g0 stack. Both are read
+      // from the registers of the trace and of a signal frame. No stack delta
+      // restores them: after a frame which saved and changed one, its value
+      // here is not the value of the frame being unwound.
+      u64 s2, s11;
 #endif
     };
   };
@@ -1002,6 +1009,8 @@ typedef struct UnwindInfo {
 #define UNWIND_REG_X86_R11 10
 #define UNWIND_REG_X86_R13 11
 #define UNWIND_REG_X86_R15 12
+// The riscv64 register s2, see struct UnwindState
+#define UNWIND_REG_RISCV_S2 6
 
 // Flag to indicate a command (used inside Go stack delta generation only)
 #define UNWIND_FLAG_COMMAND   (1 << 0)

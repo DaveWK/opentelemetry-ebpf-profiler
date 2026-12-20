@@ -1129,8 +1129,10 @@ copy_state_regs(UnwindState *state, struct pt_regs *regs, bool interrupted_kerne
 #elif defined(__riscv)
   state->pc = regs->epc;
   state->sp = regs->sp;
-  state->fp = regs->s0;
-  state->lr = regs->ra;
+  state->fp  = regs->s0;
+  state->lr  = regs->ra;
+  state->s2  = regs->s2;
+  state->s11 = regs->s11;
 
   // Treat syscalls as return addresses, but not IRQ handling, page faults, etc..
   // The syscall entry advances epc past the ecall instruction.

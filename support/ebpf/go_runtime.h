@@ -21,6 +21,11 @@ static inline EBPF_INLINE u64 go_get_g_register(UNUSED UnwindState *state)
   // We want to retrieve g from r28 when available.
   // See https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/1455.
   return state->r28;
+#elif defined(__riscv)
+  // On riscv64 Go code keeps g in s11, in cgo programs as well. The thread
+  // local copy of g is only read to load s11 when Go code is entered from C.
+  // https://github.com/golang/go/blob/go1.26.0/src/runtime/tls_riscv64.s#L13-L24
+  return state->s11;
 #else
   return 0;
 #endif

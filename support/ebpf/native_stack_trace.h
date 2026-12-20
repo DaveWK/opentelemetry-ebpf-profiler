@@ -555,10 +555,12 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
       if (bpf_probe_read_user(rt_regs, sizeof(record->rt_regs), (void *)(state->sp + 304))) {
         goto err_native_pc_read;
       }
-      state->pc = rt_regs[0];
-      state->lr = rt_regs[1];
-      state->sp = rt_regs[2];
-      state->fp = rt_regs[8];
+      state->pc  = rt_regs[0];
+      state->lr  = rt_regs[1];
+      state->sp  = rt_regs[2];
+      state->fp  = rt_regs[8];
+      state->s2  = rt_regs[18];
+      state->s11 = rt_regs[27];
 
       state->return_address = false;
       state->lr_invalid     = false;
