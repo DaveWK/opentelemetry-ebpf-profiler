@@ -404,13 +404,20 @@ static void test_mcall_morestack(void)
     USER_SP,
     GC);
 
-  // After the push, before the old g is stored: the slot holds another g.
+  // After the push, before the old g is stored: the slot holds another g, and
+  // m.curg is still the g which called mcall.
   setup();
   poke(GC + G_SCHED_SP, USER_SP);
   poke(GC + G_SCHED_PC, CALLER);
   poke(G0_SP - 8, GX);
   st = leaf(MCALL + 0x2e, G0_SP - 16, MCALL + 0x1c, G0);
-  RUN_SWITCH("mcall after the push, stale old g", UNWIND_COMMAND_GO_MCALL, st, 0, 0, 0, 0);
+  RUN_SWITCH(
+    "mcall after the push, stale old g", UNWIND_COMMAND_GO_MCALL, st, 1, CALLER, USER_SP, GC);
+  // Not in the leaf frame the old g is stored: the function called by mcall
+  // switched m.curg to another g.
+  st            = leaf(0x6ff0e, G0_SP - 16, 0, G0);
+  st.lr_invalid = true;
+  RUN_SWITCH("mcall switched, m.curg is another g", UNWIND_COMMAND_GO_MCALL, st, 0, 0, 0, 0);
 
   // zero s11.
   setup();

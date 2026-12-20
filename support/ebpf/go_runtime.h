@@ -532,7 +532,11 @@ go_unwind_g0_switch(PerCPURecord *record, UnwindState *state, u32 command)
   }
   if (switched && command == UNWIND_COMMAND_GO_MCALL) {
     u64 old_g = 0;
-    if (bpf_probe_read_user(&old_g, sizeof(old_g), (void *)(sp + 8)) || old_g != ctx.m_curg) {
+    // mcall stores the old g after the push. Until then, which it can only be
+    // in the leaf frame, the slot is stale, and m.curg is still that g.
+    if (
+      (bpf_probe_read_user(&old_g, sizeof(old_g), (void *)(sp + 8)) || old_g != ctx.m_curg) &&
+      state->lr_invalid) {
       DEBUG_PRINT("go switch: m.curg is not the g which called mcall");
       return ERR_GO_RUNTIME_LOAD_FAILURE;
     }
