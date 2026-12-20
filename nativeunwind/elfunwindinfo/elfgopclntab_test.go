@@ -421,8 +421,9 @@ func TestParseGoPclntabRiscv64(t *testing.T) {
 		}
 	}
 
-	// The functions which end a stack.
-	for _, name := range []string{"runtime.goexit", "runtime.mstart"} {
+	// The functions which end a stack. The entry of the Go runtime sets up a
+	// frame which holds no return address.
+	for _, name := range []string{"runtime.goexit", "runtime.mstart", "runtime.rt0_go"} {
 		assert.Equal(t, []sdtypes.UnwindInfo{sdtypes.UnwindInfoStop}, deltas(name), name)
 	}
 

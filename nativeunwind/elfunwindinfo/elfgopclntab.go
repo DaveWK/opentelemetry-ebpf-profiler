@@ -780,6 +780,15 @@ func getFunctionUnwindInfo(sourceFile string, arch elf.Machine, useFP bool) *sdt
 		// goexit - return address in all goroutine stacks
 		// mstart - topmost for the go runtime main stacks
 		return &sdtypes.UnwindInfoStop
+	case "runtime.rt0_go":
+		if arch == elf.EM_RISCV {
+			// The entry of the Go runtime on the stack of the process is at
+			// the top of its stack. It sets up a frame which holds no return
+			// address.
+			// https://github.com/golang/go/blob/go1.26.0/src/runtime/asm_riscv64.s#L108-L112
+			return &sdtypes.UnwindInfoStop
+		}
+		return nil
 	case "runtime.mcall": // unsupported at this time
 		return &sdtypes.UnwindInfoStop
 	case "runtime.asmcgocall":
