@@ -263,16 +263,15 @@ var errTooManyDeltas = fmt.Errorf("more than %d stack deltas", maxStackDeltas-1)
 func funcPcvalEntries(buf []pcvalEntry, p pcval, size uint64) ([]pcvalEntry, error) {
 	buf = buf[:0]
 	for {
+		if p.pcEnd <= p.pcStart {
+			return nil, fmt.Errorf("pcval entry at %#x does not advance the pc", p.pcStart)
+		}
 		buf = append(buf, pcvalEntry{pc: uint32(p.pcStart), val: p.val})
 		if len(buf) >= maxStackDeltas {
 			return nil, errTooManyDeltas
 		}
-		pc := p.pcEnd
-		if uint64(pc) >= size || !p.step() {
+		if uint64(p.pcEnd) >= size || !p.step() {
 			return buf, nil
-		}
-		if p.pcEnd <= pc {
-			return nil, fmt.Errorf("pcval entry at %#x does not advance the pc", pc)
 		}
 	}
 }

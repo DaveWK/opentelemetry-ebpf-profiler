@@ -768,6 +768,13 @@ func TestFuncPcvalEntries(t *testing.T) {
 	_, err := funcPcvalEntries(nil, p, 40)
 	require.ErrorContains(t, err, "does not advance")
 
+	// So is a first entry which does not.
+	data = encodePcvalTable([]int32{0, 32, 0}, []uint32{0, 2, 1})
+	p, ok = newPcval(data, 0, 2)
+	require.True(t, ok)
+	_, err = funcPcvalEntries(nil, p, 40)
+	require.ErrorContains(t, err, "does not advance")
+
 	// So is a pc which wraps around.
 	data = encodePcvalTable([]int32{0, 32, 0}, []uint32{2, math.MaxUint32, 1})
 	p, ok = newPcval(data, 0, math.MaxUint8)
