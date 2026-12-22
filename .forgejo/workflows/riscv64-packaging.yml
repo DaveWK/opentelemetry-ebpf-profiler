@@ -127,6 +127,9 @@ jobs:
           set -euo pipefail
           clang --version
           blob="$RUNNER_TEMP/tracer.ebpf.riscv64"
+          # Use the committed errors.h: a checkout can leave it older than
+          # errors.json, and regenerating it needs clang-format-17.
+          touch support/ebpf/errors.h
           make -C support/ebpf TARGET_ARCH=riscv64 BPF_CLANG=clang \
             BPF_LINK=llvm-link LLC=llc STRIP=llvm-strip TRACER_NAME="$blob"
           if cmp -s "$blob" support/ebpf/tracer.ebpf.riscv64; then
