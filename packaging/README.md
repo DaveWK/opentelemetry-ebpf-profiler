@@ -314,5 +314,6 @@ top of the commit it names. To move it:
    <commit>>.g<first 7 of commit>`) in the PKGBUILD, set its `sha256sums` to
    the SHA-256 of the Source0 archive made as above (or run `updpkgsums`, which
    downloads it), and regenerate `.SRCINFO`.
-5. Set `VENDOR_SHA256` in `.forgejo/workflows/riscv64-packaging.yml` to the
-   SHA-256 of the new vendor tarball.
+5. Set `VENDOR_SHA256` in `.forgejo/workflows/riscv64-packaging.yml` and
+   `.forgejo/workflows/riscv64-packages-emulated.yml` to the SHA-256 of the
+   new vendor tarball.
