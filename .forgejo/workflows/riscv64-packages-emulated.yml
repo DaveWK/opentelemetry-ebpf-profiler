@@ -53,7 +53,8 @@ jobs:
         27b7af05b64876658ec6d3925f71c620a2e2f36b4bf8dfb45e9d0a10519edbd5
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           # The pinned commit and its commit count.
           fetch-depth: 0
@@ -132,7 +133,8 @@ jobs:
             .ci-out/package-sources/
           (cd .ci-out/package-sources && sha256sum -- * | tee SHA256SUMS)
       - name: Upload the sources and source RPMs
-        uses: actions/upload-artifact@v3
+        # v3
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
         with:
           name: package-sources
           path: .ci-out/package-sources/
@@ -148,11 +150,13 @@ jobs:
       IMAGE: localhost/otelcol-ebpf-profiler-ci-fedora45-riscv64
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Download the source RPMs
-        uses: actions/download-artifact@v3
+        # v3
+        uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
         with:
           name: package-sources
           path: .ci-in
@@ -201,7 +205,8 @@ jobs:
           done
           sha256sum -- *.rpm | tee SHA256SUMS
       - name: Upload the RPMs
-        uses: actions/upload-artifact@v3
+        # v3
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
         with:
           name: fedora45-riscv64-rpms
           path: .ci-out/fedora45-riscv64-rpms/
@@ -227,11 +232,13 @@ jobs:
       IMAGE: localhost/otelcol-ebpf-profiler-ci-archriscv
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Download the sources
-        uses: actions/download-artifact@v3
+        # v3
+        uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
         with:
           name: package-sources
           path: .ci-in
@@ -289,7 +296,8 @@ jobs:
           cd .ci-out/archriscv-packages
           sha256sum -- *.pkg.tar.zst | tee SHA256SUMS
       - name: Upload the packages
-        uses: actions/upload-artifact@v3
+        # v3
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
         with:
           name: archriscv-packages
           path: .ci-out/archriscv-packages/
