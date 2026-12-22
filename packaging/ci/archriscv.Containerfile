@@ -6,7 +6,7 @@
 # off. The package cache is removed by hand: pacman -Scc --noconfirm keeps
 # it, as its prompt defaults to no.
 # A cancelled CI job does not stop a podman-remote build on the host, so the
-# long install has a time limit.
+# long install has a time limit (25 minutes; 6 minutes on the CI runner).
 ARG BASE
 FROM ${BASE}
 RUN set -e; \
@@ -15,7 +15,7 @@ RUN set -e; \
         sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf; \
     pacman-key --init; \
     pacman-key --populate; \
-    timeout -k 60 3600 \
+    timeout -k 60 1500 \
         pacman -Syu --noconfirm --needed base-devel git go namcap; \
     rm -rf /var/cache/pacman/pkg/*; \
     test -z "$(ls -A /var/cache/pacman/pkg)"; \
