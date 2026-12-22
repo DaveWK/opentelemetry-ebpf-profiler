@@ -10,9 +10,19 @@
 # - sources: the pins of the specs and the PKGBUILD agree, Source0 and
 #   Source1 are made here from the pinned commit and must match the expected
 #   SHA-256, and both Fedora source RPMs build from them.
+# - fedora-rpms: both binary RPMs (generic and rvv) rebuilt from those source
+#   RPMs in a Fedora 45 riscv64 root, then rpmlint.
+# - arch-packages: the split package built with makepkg from that Source0 in
+#   an Arch Linux RISC-V root, then namcap.
 #
-# The binary RPMs and the Arch packages need a riscv64 userland (Fedora 45,
-# Arch Linux RISC-V) and are not built here.
+# The last two run riscv64 containers under user-mode emulation, which is
+# slow. They need a runner labelled podman-riscv64: podman-remote reaching
+# the host's podman, and a qemu-riscv64 binfmt registration with the F flag
+# so that it works inside containers. The build roots come from
+# packaging/ci/; the host's image store keeps them, and podman reuses their
+# layers while the Containerfile and its pinned base stay the same. Files go
+# in and out with podman-remote cp, as the host does not see this job's
+# paths.
 name: riscv64 packaging
 
 on:  # yamllint disable-line rule:truthy
@@ -240,3 +250,173 @@ jobs:
           for srpm in "$RUNNER_TEMP"/srpms/*.src.rpm; do
             rpm -qp --qf '%{NVR} %{EXCLUSIVEARCH}\n[  %{SOURCE}\n]' "$srpm"
           done
+      - name: Keep the sources and source RPMs for the riscv64 builds
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-out/package-sources
+          cp -p "$RUNNER_TEMP"/sources/* "$RUNNER_TEMP"/srpms/*.src.rpm \
+            .ci-out/package-sources/
+          (cd .ci-out/package-sources && sha256sum -- * | tee SHA256SUMS)
+      - name: Upload the sources and source RPMs
+        uses: actions/upload-artifact@v3
+        with:
+          name: package-sources
+          path: .ci-out/package-sources/
+          retention-days: 14
+
+  fedora-rpms:
+    name: Fedora 45 riscv64 RPMs (emulated)
+    needs: sources
+    runs-on: podman-riscv64
+    # Two Go builds of the collector and rpmlint under emulation.
+    timeout-minutes: 150
+    env:
+      IMAGE: localhost/otelcol-ebpf-profiler-ci-fedora45-riscv64
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the source RPMs
+        uses: actions/download-artifact@v3
+        with:
+          name: package-sources
+          path: .ci-in
+      - name: Check the source RPMs
+        run: |
+          set -euo pipefail
+          (cd .ci-in && sha256sum -c SHA256SUMS)
+          for srpm in .ci-in/*.src.rpm; do
+            rpm -K --nosignature "$srpm"
+          done
+      - name: Fedora 45 riscv64 build root
+        run: |
+          set -euo pipefail
+          podman-remote --version
+          podman-remote build --platform linux/riscv64 -t "$IMAGE" \
+            -f packaging/ci/fedora45-riscv64.Containerfile packaging/ci
+          podman-remote run --rm "$IMAGE" sh -c 'uname -m; rpm -q golang \
+            go-rpm-macros go-vendor-tools askalono-cli rpmlint'
+      - name: Build the RPMs (rpmbuild --rebuild), then rpmlint
+        # rpmbuild in the container rather than mock: mock would need a
+        # privileged container and would install a second root under
+        # emulation. The root has every build requirement; no network.
+        run: |
+          set -euo pipefail
+          build=.ci-in/build
+          mkdir -p "$build/srpms" "$build/specs" .ci-out
+          mv .ci-in/*.src.rpm "$build/srpms/"
+          cp packaging/fedora/*.spec \
+            packaging/fedora/otelcol-ebpf-profiler.rpmlintrc "$build/specs/"
+          cp packaging/ci/build-rpms.sh "$build/"
+          cid=$(podman-remote create --network=none "$IMAGE" \
+            bash /build/build-rpms.sh)
+          trap 'podman-remote rm -f "$cid" >/dev/null' EXIT
+          podman-remote cp "$build" "$cid:/build"
+          podman-remote start --attach "$cid" || true
+          rc=$(podman-remote wait "$cid")
+          echo "container exit status $rc"
+          test "$rc" = 0
+          podman-remote cp "$cid:/build/out" .ci-out/fedora45-riscv64-rpms
+      - name: The RPMs
+        run: |
+          set -euo pipefail
+          cd .ci-out/fedora45-riscv64-rpms
+          for rpm in *.rpm; do
+            rpm -qp --qf '%{NEVRA} %{SIZE}\n' "$rpm"
+          done
+          sha256sum -- *.rpm | tee SHA256SUMS
+      - name: Upload the RPMs
+        uses: actions/upload-artifact@v3
+        with:
+          name: fedora45-riscv64-rpms
+          path: .ci-out/fedora45-riscv64-rpms/
+          retention-days: 14
+
+  arch-packages:
+    name: Arch Linux RISC-V packages (emulated)
+    needs: sources
+    runs-on: podman-riscv64
+    # Two Go builds of the collector under emulation, plus the first pacman
+    # install of the build root.
+    timeout-minutes: 150
+    env:
+      # The Arch Linux RISC-V root file system image; its SHA-256, and that of
+      # the uncompressed tar, which is the imported image's only layer.
+      ARCHRISCV_URL: >-
+        https://archriscv.felixc.at/images/archriscv-2026-08-27.tar.zst
+      ARCHRISCV_SHA256: >-
+        a2045c8b62232db2f60d8e4db610dbb5d9e12856dab0ba08634ad3d7cb7ad498
+      ARCHRISCV_LAYER: >-
+        sha256:f05456c1f788a9f4a5281c8b869a6589b00d1c491363d2500e997df9b3bbf528
+      BASE: localhost/archriscv:2026-08-27
+      IMAGE: localhost/otelcol-ebpf-profiler-ci-archriscv
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the sources
+        uses: actions/download-artifact@v3
+        with:
+          name: package-sources
+          path: .ci-in
+      - name: Arch Linux RISC-V base image
+        run: |
+          set -euo pipefail
+          podman-remote --version
+          layer() {
+            podman-remote image inspect \
+              --format '{{json .RootFS.Layers}}' "$BASE"
+          }
+          if podman-remote image exists "$BASE" &&
+            [ "$(layer)" = "[\"$ARCHRISCV_LAYER\"]" ]; then
+            echo "reusing $BASE"
+          else
+            tarball="${RUNNER_TEMP:?}/${ARCHRISCV_URL##*/}"
+            aria2c --quiet --dir "$RUNNER_TEMP" --out "${tarball##*/}" \
+              "$ARCHRISCV_URL"
+            echo "$ARCHRISCV_SHA256  $tarball" | sha256sum -c -
+            podman-remote import --arch riscv64 --os linux "$tarball" "$BASE"
+          fi
+          test "$(layer)" = "[\"$ARCHRISCV_LAYER\"]"
+      - name: Arch Linux RISC-V build root
+        run: |
+          set -euo pipefail
+          podman-remote build --platform linux/riscv64 \
+            --build-arg "BASE=$BASE" -t "$IMAGE" \
+            -f packaging/ci/archriscv.Containerfile packaging/ci
+          podman-remote run --rm "$IMAGE" \
+            sh -c 'uname -m; pacman -Q go namcap pacman'
+      - name: makepkg, then namcap
+        # With network: prepare() downloads the Go modules.
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC1091,SC2154
+          commit=$(cd packaging/arch && . ./PKGBUILD && echo "$_commit")
+          build=.ci-in/build
+          mkdir -p "$build" .ci-out
+          cp packaging/arch/PKGBUILD packaging/ci/build-arch.sh "$build/"
+          # Source0 under the name the PKGBUILD gives it; makepkg checks its
+          # SHA-256.
+          cp ".ci-in/opentelemetry-ebpf-profiler-${commit:0:12}.tar.gz" \
+            "$build/otelcol-ebpf-profiler-$commit.tar.gz"
+          cid=$(podman-remote create "$IMAGE" bash /build/build-arch.sh)
+          trap 'podman-remote rm -f "$cid" >/dev/null' EXIT
+          podman-remote cp "$build" "$cid:/build"
+          podman-remote start --attach "$cid" || true
+          rc=$(podman-remote wait "$cid")
+          echo "container exit status $rc"
+          test "$rc" = 0
+          podman-remote cp "$cid:/build/out" .ci-out/archriscv-packages
+      - name: The packages
+        run: |
+          set -euo pipefail
+          cd .ci-out/archriscv-packages
+          sha256sum -- *.pkg.tar.zst | tee SHA256SUMS
+      - name: Upload the packages
+        uses: actions/upload-artifact@v3
+        with:
+          name: archriscv-packages
+          path: .ci-out/archriscv-packages/
+          retention-days: 14

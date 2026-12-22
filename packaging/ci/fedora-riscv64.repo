@@ -1,0 +1,9 @@
+# Fedora 45 for riscv64 from Fedora's RISC-V Koji, which signs no packages;
+# HTTPS is what authenticates them.
+[fedora-riscv64]
+name=Fedora 45 riscv64
+baseurl=https://riscv-koji.fedoraproject.org/repos-dist/f45/latest/riscv64/
+gpgcheck=0
+repo_gpgcheck=0
+enabled=1
+skip_if_unavailable=False

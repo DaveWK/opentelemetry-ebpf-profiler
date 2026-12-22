@@ -1,0 +1,17 @@
+# Arch Linux RISC-V build root for the Arch package job of
+# .forgejo/workflows/riscv64-packaging.yml. BASE is the archriscv root file
+# system image the workflow imports after checking its SHA-256; everything
+# here runs through the host's qemu-riscv64 binfmt registration. pacman's
+# sandbox does not work under user-mode emulation, so it is turned off.
+ARG BASE
+FROM ${BASE}
+RUN set -e; \
+    sed -i 's/^#\?DisableSandbox.*/DisableSandbox/' /etc/pacman.conf; \
+    grep -q '^DisableSandbox' /etc/pacman.conf || \
+        sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf; \
+    pacman-key --init; \
+    pacman-key --populate; \
+    pacman -Syu --noconfirm --needed base-devel git go namcap; \
+    pacman -Scc --noconfirm; \
+    useradd -m builder; \
+    pacman -Q go namcap pacman
