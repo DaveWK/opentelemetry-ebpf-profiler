@@ -18,12 +18,21 @@
 # keeps them, and podman reuses their layers while the Containerfile and its
 # pinned base stay the same. Files go in and out with podman-remote cp, as
 # the host does not see this job's paths.
+#
+# A cancelled job does not stop what it started on the host, so the build
+# containers (packaging/ci/ci-container.sh) and the long Containerfile steps
+# have their own time limits, and runs of this workflow queue one behind
+# another instead of the newer one cancelling the older.
 name: riscv64 packages (emulated)
 
 on:  # yamllint disable-line rule:truthy
   push:
     branches: [riscv64]
   workflow_dispatch:
+
+concurrency:
+  group: riscv64-packages-emulated
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -161,6 +170,8 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Remove this job's stopped containers from earlier runs
+        run: packaging/ci/ci-container.sh clean fedora-rpms
       - name: Download the source RPMs
         # v3
         uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
@@ -199,10 +210,13 @@ jobs:
         run: |
           set -euo pipefail
           podman-remote build --platform linux/riscv64 --pull=never \
+            --iidfile "${RUNNER_TEMP:?}/build-root.iid" \
             --build-arg "BASE=$F45_ID" -t "$IMAGE" \
             -f packaging/ci/fedora45-riscv64.Containerfile packaging/ci
-          podman-remote run --rm "$IMAGE" sh -c 'uname -m; rpm -q golang \
-            go-rpm-macros go-vendor-tools askalono-cli rpmlint'
+          podman-remote run --rm --platform linux/riscv64 --pull=never \
+            --timeout 600 --label otelcol-ebpf-profiler-ci=fedora-rpms \
+            "$(cat "$RUNNER_TEMP/build-root.iid")" sh -c 'uname -m; rpm -q \
+            golang go-rpm-macros go-vendor-tools askalono-cli rpmlint'
       - name: Build the RPMs (rpmbuild --rebuild), then rpmlint
         # rpmbuild in the container rather than mock: mock would need a
         # privileged container and would install a second root under
@@ -215,15 +229,10 @@ jobs:
           cp packaging/fedora/*.spec \
             packaging/fedora/otelcol-ebpf-profiler.rpmlintrc "$build/specs/"
           cp packaging/ci/build-rpms.sh "$build/"
-          cid=$(podman-remote create --network=none "$IMAGE" \
-            bash /build/build-rpms.sh)
-          trap 'podman-remote rm -f "$cid" >/dev/null' EXIT
-          podman-remote cp "$build" "$cid:/build"
-          podman-remote start --attach "$cid" || true
-          rc=$(podman-remote wait "$cid")
-          echo "container exit status $rc"
-          test "$rc" = 0
-          podman-remote cp "$cid:/build/out" .ci-out/fedora45-riscv64-rpms
+          packaging/ci/ci-container.sh run fedora-rpms \
+            "$(cat "${RUNNER_TEMP:?}/build-root.iid")" \
+            "$build" .ci-out/fedora45-riscv64-rpms \
+            --network=none -- bash /build/build-rpms.sh
       - name: The RPMs
         run: |
           set -euo pipefail
@@ -264,6 +273,8 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Remove this job's stopped containers from earlier runs
+        run: packaging/ci/ci-container.sh clean arch-packages
       - name: Download the sources
         # v3
         uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
@@ -289,13 +300,18 @@ jobs:
             podman-remote import --arch riscv64 --os linux "$tarball" "$BASE"
           fi
           test "$(layer)" = "[\"$ARCHRISCV_LAYER\"]"
+          podman-remote image inspect --format '{{.Id}}' "$BASE" \
+            >"${RUNNER_TEMP:?}/base.iid"
       - name: Arch Linux RISC-V build root
         run: |
           set -euo pipefail
-          podman-remote build --platform linux/riscv64 \
-            --build-arg "BASE=$BASE" -t "$IMAGE" \
+          podman-remote build --platform linux/riscv64 --pull=never \
+            --iidfile "${RUNNER_TEMP:?}/build-root.iid" \
+            --build-arg "BASE=$(cat "$RUNNER_TEMP/base.iid")" -t "$IMAGE" \
             -f packaging/ci/archriscv.Containerfile packaging/ci
-          podman-remote run --rm "$IMAGE" \
+          podman-remote run --rm --platform linux/riscv64 --pull=never \
+            --timeout 600 --label otelcol-ebpf-profiler-ci=arch-packages \
+            "$(cat "$RUNNER_TEMP/build-root.iid")" \
             sh -c 'uname -m; pacman -Q go namcap pacman'
       - name: makepkg, then namcap
         # With network: prepare() downloads the Go modules.
@@ -310,14 +326,9 @@ jobs:
           # SHA-256.
           cp ".ci-in/opentelemetry-ebpf-profiler-${commit:0:12}.tar.gz" \
             "$build/otelcol-ebpf-profiler-$commit.tar.gz"
-          cid=$(podman-remote create "$IMAGE" bash /build/build-arch.sh)
-          trap 'podman-remote rm -f "$cid" >/dev/null' EXIT
-          podman-remote cp "$build" "$cid:/build"
-          podman-remote start --attach "$cid" || true
-          rc=$(podman-remote wait "$cid")
-          echo "container exit status $rc"
-          test "$rc" = 0
-          podman-remote cp "$cid:/build/out" .ci-out/archriscv-packages
+          packaging/ci/ci-container.sh run arch-packages \
+            "$(cat "${RUNNER_TEMP:?}/build-root.iid")" \
+            "$build" .ci-out/archriscv-packages -- bash /build/build-arch.sh
       - name: The packages
         run: |
           set -euo pipefail

@@ -5,6 +5,8 @@
 # pacman's sandbox does not work under user-mode emulation, so it is turned
 # off. The package cache is removed by hand: pacman -Scc --noconfirm keeps
 # it, as its prompt defaults to no.
+# A cancelled CI job does not stop a podman-remote build on the host, so the
+# long install has a time limit.
 ARG BASE
 FROM ${BASE}
 RUN set -e; \
@@ -13,7 +15,8 @@ RUN set -e; \
         sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf; \
     pacman-key --init; \
     pacman-key --populate; \
-    pacman -Syu --noconfirm --needed base-devel git go namcap; \
+    timeout -k 60 3600 \
+        pacman -Syu --noconfirm --needed base-devel git go namcap; \
     rm -rf /var/cache/pacman/pkg/*; \
     test -z "$(ls -A /var/cache/pacman/pkg)"; \
     useradd -m builder; \

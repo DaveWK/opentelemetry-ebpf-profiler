@@ -9,10 +9,13 @@
 #
 # The root holds the specs' build requirements, including the dynamic ones of
 # %go_vendor_license_buildrequires (askalono-cli), so the RPMs build offline.
+#
+# A cancelled CI job does not stop a podman-remote build on the host, so the
+# long install has a time limit.
 ARG BASE
 FROM ${BASE}
 COPY fedora-riscv64.repo /etc/yum.repos.d/fedora-riscv64.repo
-RUN dnf -y --setopt=install_weak_deps=False --nodocs \
+RUN timeout -k 60 3600 dnf -y --setopt=install_weak_deps=False --nodocs \
         install @buildsys-build askalono-cli golang go-rpm-macros \
         go-vendor-tools rpmlint shadow-utils systemd-rpm-macros \
     && dnf clean all \
