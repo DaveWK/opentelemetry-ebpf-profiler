@@ -4,8 +4,8 @@
 # - sources: as in riscv64-packaging.yml, Source0 and Source1 made from the
 #   pinned commit and checked against the expected SHA-256, and both Fedora
 #   source RPMs, passed on to the next two jobs as an artifact.
-# - fedora-rpms: both binary RPMs (generic and rvv) rebuilt from those source
-#   RPMs in a Fedora 45 riscv64 root, then rpmlint.
+# - fedora-rpms: the binary RPMs rebuilt from those source RPMs in a Fedora
+#   45 riscv64 root, then rpmlint; one job per variant (generic, rvv).
 # - arch-packages: the split package built with makepkg from that Source0 in
 #   an Arch Linux RISC-V root, then namcap.
 #
@@ -22,7 +22,11 @@
 # A cancelled job does not stop what it started on the host, so the build
 # containers (packaging/ci/ci-container.sh) and the long Containerfile steps
 # have their own time limits, and runs of this workflow queue one behind
-# another instead of the newer one cancelling the older.
+# another instead of the newer one cancelling the older. Each package
+# variant builds in its own job and container. The limits (180 minutes a
+# build container, 25 minutes a build root install, 210 minutes a job) are
+# generous on purpose, as nothing waits on these jobs; tighten them once a
+# complete run has been measured.
 name: riscv64 packages (emulated)
 
 on:  # yamllint disable-line rule:truthy
@@ -140,7 +144,7 @@ jobs:
             .ci-out/package-sources/
           (cd .ci-out/package-sources && sha256sum -- * | tee SHA256SUMS)
       - name: Upload the sources and source RPMs
-        # v3
+        # v3.2.1
         uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
         with:
           name: package-sources
@@ -148,12 +152,18 @@ jobs:
           retention-days: 14
 
   fedora-rpms:
-    name: Fedora 45 riscv64 RPMs (emulated)
+    name: Fedora 45 riscv64 RPM ${{ matrix.package }} (emulated)
     needs: sources
     runs-on: podman-riscv64
-    # Two Go builds of the collector and rpmlint under emulation.
-    timeout-minutes: 150
+    # One Go build of the collector and rpmlint under emulation, one variant
+    # per job and container.
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [otelcol-ebpf-profiler, otelcol-ebpf-profiler-rvv]
     env:
+      PACKAGE: ${{ matrix.package }}
       # Fedora's riscv64 container image, its SHA-256 and its image id (the
       # SHA-256 of its configuration, which names its layers). A release
       # image keeps its URL for the life of the release.
@@ -171,9 +181,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Remove this job's stopped containers from earlier runs
-        run: packaging/ci/ci-container.sh clean fedora-rpms
+        run: packaging/ci/ci-container.sh clean "fedora-$PACKAGE"
       - name: Download the source RPMs
-        # v3
+        # v3.0.2
         uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
         with:
           name: package-sources
@@ -186,6 +196,8 @@ jobs:
             rpm -K --nosignature "$srpm"
           done
       - name: Fedora 45 riscv64 base image
+        # Both variants' jobs may load it at once: the same image under the
+        # same name, so either order is fine.
         run: |
           set -euo pipefail
           podman-remote --version
@@ -194,7 +206,9 @@ jobs:
           else
             # podman load names it localhost/fedora:45: refuse to move that
             # name off another image.
-            if podman-remote image exists localhost/fedora:45; then
+            if podman-remote image exists localhost/fedora:45 &&
+              [ "sha256:$(podman-remote image inspect --format '{{.Id}}' \
+                localhost/fedora:45)" != "$F45_ID" ]; then
               echo "localhost/fedora:45 is another image; not loading" >&2
               exit 1
             fi
@@ -203,9 +217,11 @@ jobs:
               "$F45_URL"
             echo "$F45_SHA256  $archive" | sha256sum -c -
             podman-remote load -i "$archive"
-            podman-remote untag "$F45_ID" localhost/fedora:45
           fi
-          podman-remote image inspect --format '{{.Architecture}}' "$F45_ID"
+          arch=$(podman-remote image inspect --format '{{.Architecture}}' \
+            "$F45_ID")
+          echo "$F45_ID: $arch"
+          test "$arch" = riscv64
       - name: Fedora 45 riscv64 build root
         run: |
           set -euo pipefail
@@ -213,11 +229,7 @@ jobs:
             --iidfile "${RUNNER_TEMP:?}/build-root.iid" \
             --build-arg "BASE=$F45_ID" -t "$IMAGE" \
             -f packaging/ci/fedora45-riscv64.Containerfile packaging/ci
-          podman-remote run --rm --platform linux/riscv64 --pull=never \
-            --timeout 600 --label otelcol-ebpf-profiler-ci=fedora-rpms \
-            "$(cat "$RUNNER_TEMP/build-root.iid")" sh -c 'uname -m; rpm -q \
-            golang go-rpm-macros go-vendor-tools askalono-cli rpmlint'
-      - name: Build the RPMs (rpmbuild --rebuild), then rpmlint
+      - name: Build the RPM (rpmbuild --rebuild), then rpmlint
         # rpmbuild in the container rather than mock: mock would need a
         # privileged container and would install a second root under
         # emulation. The root has every build requirement; no network.
@@ -225,37 +237,36 @@ jobs:
           set -euo pipefail
           build=.ci-in/build
           mkdir -p "$build/srpms" "$build/specs" .ci-out
-          mv .ci-in/*.src.rpm "$build/srpms/"
-          cp packaging/fedora/*.spec \
+          mv .ci-in/"$PACKAGE"-[0-9]*.src.rpm "$build/srpms/"
+          cp "packaging/fedora/$PACKAGE.spec" \
             packaging/fedora/otelcol-ebpf-profiler.rpmlintrc "$build/specs/"
           cp packaging/ci/build-rpms.sh "$build/"
-          packaging/ci/ci-container.sh run fedora-rpms \
+          packaging/ci/ci-container.sh run "fedora-$PACKAGE" \
             "$(cat "${RUNNER_TEMP:?}/build-root.iid")" \
-            "$build" .ci-out/fedora45-riscv64-rpms \
-            --network=none -- bash /build/build-rpms.sh
+            "$build" .ci-out/rpms --network=none -- bash /build/build-rpms.sh
       - name: The RPMs
         run: |
           set -euo pipefail
-          cd .ci-out/fedora45-riscv64-rpms
+          cd .ci-out/rpms
           for rpm in *.rpm; do
             rpm -qp --qf '%{NEVRA} %{SIZE}\n' "$rpm"
           done
           sha256sum -- *.rpm | tee SHA256SUMS
       - name: Upload the RPMs
-        # v3
+        # v3.2.1
         uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
         with:
-          name: fedora45-riscv64-rpms
-          path: .ci-out/fedora45-riscv64-rpms/
+          name: fedora45-riscv64-rpms-${{ matrix.package }}
+          path: .ci-out/rpms/
           retention-days: 14
 
   arch-packages:
     name: Arch Linux RISC-V packages (emulated)
     needs: sources
     runs-on: podman-riscv64
-    # Two Go builds of the collector under emulation, plus the first pacman
-    # install of the build root.
-    timeout-minutes: 150
+    # Two Go builds of the collector under emulation (one split package),
+    # plus the first pacman install of the build root.
+    timeout-minutes: 210
     env:
       # The Arch Linux RISC-V root file system image; its SHA-256, and that of
       # the uncompressed tar, which is the imported image's only layer.
@@ -276,7 +287,7 @@ jobs:
       - name: Remove this job's stopped containers from earlier runs
         run: packaging/ci/ci-container.sh clean arch-packages
       - name: Download the sources
-        # v3
+        # v3.0.2
         uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
         with:
           name: package-sources
@@ -309,10 +320,6 @@ jobs:
             --iidfile "${RUNNER_TEMP:?}/build-root.iid" \
             --build-arg "BASE=$(cat "$RUNNER_TEMP/base.iid")" -t "$IMAGE" \
             -f packaging/ci/archriscv.Containerfile packaging/ci
-          podman-remote run --rm --platform linux/riscv64 --pull=never \
-            --timeout 600 --label otelcol-ebpf-profiler-ci=arch-packages \
-            "$(cat "$RUNNER_TEMP/build-root.iid")" \
-            sh -c 'uname -m; pacman -Q go namcap pacman'
       - name: makepkg, then namcap
         # With network: prepare() downloads the Go modules.
         run: |
@@ -335,7 +342,7 @@ jobs:
           cd .ci-out/archriscv-packages
           sha256sum -- *.pkg.tar.zst | tee SHA256SUMS
       - name: Upload the packages
-        # v3
+        # v3.2.1
         uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
         with:
           name: archriscv-packages
