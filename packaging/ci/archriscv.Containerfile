@@ -3,7 +3,8 @@
 # root file system image the workflow imports after checking its SHA-256;
 # everything here runs through the host's qemu-riscv64 binfmt registration.
 # pacman's sandbox does not work under user-mode emulation, so it is turned
-# off.
+# off. The package cache is removed by hand: pacman -Scc --noconfirm keeps
+# it, as its prompt defaults to no.
 ARG BASE
 FROM ${BASE}
 RUN set -e; \
@@ -13,6 +14,7 @@ RUN set -e; \
     pacman-key --init; \
     pacman-key --populate; \
     pacman -Syu --noconfirm --needed base-devel git go namcap; \
-    pacman -Scc --noconfirm; \
+    rm -rf /var/cache/pacman/pkg/*; \
+    test -z "$(ls -A /var/cache/pacman/pkg)"; \
     useradd -m builder; \
     pacman -Q go namcap pacman
