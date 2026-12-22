@@ -145,6 +145,15 @@ jobs:
     # Two Go builds of the collector and rpmlint under emulation.
     timeout-minutes: 150
     env:
+      # Fedora's riscv64 container image, its SHA-256 and its image id (the
+      # SHA-256 of its configuration, which names its layers). A release
+      # image keeps its URL for the life of the release.
+      F45_URL: >-
+        https://dl.fedoraproject.org/pub/alt/risc-v/release/45/Container/riscv64/images/Fedora-Container-Base-Generic-45-20261022.0.riscv64.oci.tar.xz
+      F45_SHA256: >-
+        bfc2ad635a352818a8d250fde1175193f76a96ace071b569f67abd3124020f8e
+      F45_ID: >-
+        sha256:8ac86b41ef20ed6809b78fe5c4d18fcf5ea0265ceb56e3ac0abdcc793d8886fa
       IMAGE: localhost/otelcol-ebpf-profiler-ci-fedora45-riscv64
     steps:
       - name: Check out
@@ -165,11 +174,32 @@ jobs:
           for srpm in .ci-in/*.src.rpm; do
             rpm -K --nosignature "$srpm"
           done
-      - name: Fedora 45 riscv64 build root
+      - name: Fedora 45 riscv64 base image
         run: |
           set -euo pipefail
           podman-remote --version
-          podman-remote build --platform linux/riscv64 -t "$IMAGE" \
+          if podman-remote image exists "$F45_ID"; then
+            echo "reusing $F45_ID"
+          else
+            # podman load names it localhost/fedora:45: refuse to move that
+            # name off another image.
+            if podman-remote image exists localhost/fedora:45; then
+              echo "localhost/fedora:45 is another image; not loading" >&2
+              exit 1
+            fi
+            archive="${RUNNER_TEMP:?}/${F45_URL##*/}"
+            aria2c --quiet --dir "$RUNNER_TEMP" --out "${archive##*/}" \
+              "$F45_URL"
+            echo "$F45_SHA256  $archive" | sha256sum -c -
+            podman-remote load -i "$archive"
+            podman-remote untag "$F45_ID" localhost/fedora:45
+          fi
+          podman-remote image inspect --format '{{.Architecture}}' "$F45_ID"
+      - name: Fedora 45 riscv64 build root
+        run: |
+          set -euo pipefail
+          podman-remote build --platform linux/riscv64 --pull=never \
+            --build-arg "BASE=$F45_ID" -t "$IMAGE" \
             -f packaging/ci/fedora45-riscv64.Containerfile packaging/ci
           podman-remote run --rm "$IMAGE" sh -c 'uname -m; rpm -q golang \
             go-rpm-macros go-vendor-tools askalono-cli rpmlint'

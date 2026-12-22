@@ -166,6 +166,13 @@ rpmlint -r packaging/fedora/otelcol-ebpf-profiler.rpmlintrc \
     packaging/fedora/*.spec results/*/*.rpm
 ```
 
+The Forgejo workflow `.forgejo/workflows/riscv64-packages-emulated.yml`
+builds both packages this way, with `rpmbuild --rebuild` instead of mock,
+under user-mode emulation in Fedora's riscv64 container image
+(`alt/risc-v/release/45/Container`, checked by SHA-256). The build
+requirements come from Fedora's riscv64 Koji, whose packages are not signed:
+only HTTPS authenticates them.
+
 Licenses follow the Fedora Go guidelines with go-vendor-tools: the build
 installs the license files of the tree and of every vendored module,
 `%go_vendor_license_check` checks the `License:` tag against them with the

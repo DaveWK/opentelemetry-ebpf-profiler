@@ -1,5 +1,7 @@
-# Fedora 45 for riscv64 from Fedora's RISC-V Koji, which signs no packages;
-# HTTPS is what authenticates them.
+# Fedora 45 for riscv64 from Fedora's RISC-V Koji. Its packages are not
+# signed, so only HTTPS authenticates them. "latest" rather than a numbered
+# repository: Koji keeps only the newest numbered one (f45/21942 when this was
+# written), so a numbered pin would break at its next regeneration.
 [fedora-riscv64]
 name=Fedora 45 riscv64
 baseurl=https://riscv-koji.fedoraproject.org/repos-dist/f45/latest/riscv64/
