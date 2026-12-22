@@ -1,8 +1,9 @@
 # Arch Linux RISC-V build root for the Arch package job of
-# .forgejo/workflows/riscv64-packaging.yml. BASE is the archriscv root file
-# system image the workflow imports after checking its SHA-256; everything
-# here runs through the host's qemu-riscv64 binfmt registration. pacman's
-# sandbox does not work under user-mode emulation, so it is turned off.
+# .forgejo/workflows/riscv64-packages-emulated.yml. BASE is the archriscv
+# root file system image the workflow imports after checking its SHA-256;
+# everything here runs through the host's qemu-riscv64 binfmt registration.
+# pacman's sandbox does not work under user-mode emulation, so it is turned
+# off.
 ARG BASE
 FROM ${BASE}
 RUN set -e; \
