@@ -6,7 +6,10 @@
 set -euo pipefail
 if [ "$(id -u)" = 0 ]; then
   chown -R builder:builder /build
-  exec runuser -u builder -- env HOME=/home/builder bash "$0" "$@"
+  # setpriv rather than runuser, which needs a PAM setup the Fedora root
+  # lacks.
+  exec setpriv --reuid=builder --regid=builder --init-groups \
+    env HOME=/home/builder USER=builder LOGNAME=builder bash "$0" "$@"
 fi
 cd /build
 makepkg --noconfirm --cleanbuild
