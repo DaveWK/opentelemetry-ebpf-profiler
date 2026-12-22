@@ -46,11 +46,6 @@ jobs:
     name: Package sources and source RPMs
     runs-on: fedora44
     timeout-minutes: 30
-    env:
-      # SHA-256 of Source1, otelcol-ebpf-profiler-vendor-<commit>.tar.xz,
-      # for the commit the specs pin. Update it with the pin.
-      VENDOR_SHA256: >-
-        27b7af05b64876658ec6d3925f71c620a2e2f36b4bf8dfb45e9d0a10519edbd5
     steps:
       - name: Check out
         # v4.4.0
@@ -112,7 +107,10 @@ jobs:
           source1=$(packaging/make-vendor-tarball.sh "$PIN_COMMIT" "$out")
           sha256sum "$source0" "$source1"
           echo "$SOURCE0_SHA256  $source0" | sha256sum -c -
-          echo "$VENDOR_SHA256  $source1" | sha256sum -c -
+          # Source1's SHA-256 for the pinned commit, which moves with the pin.
+          sums="$PWD/packaging/ci/vendor.sha256"
+          test "${source1##*/}" = "$(sed -n 's/^[0-9a-f]\{64\}  //p' "$sums")"
+          (cd "$out" && sha256sum -c "$sums")
           cp packaging/fedora/go-vendor-tools.toml "$out/"
       - name: Fedora 45 source RPMs
         run: |
