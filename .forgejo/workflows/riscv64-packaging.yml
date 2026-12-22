@@ -139,9 +139,11 @@ jobs:
           fi
       - name: Test fixtures
         # The Makefile's test-deps without the static cgo pprof binaries,
-        # which only the integration tests use.
+        # which need a static C library; only arm64 and the integration
+        # tests use them.
         run: |
           set -euo pipefail
+          make pprof_stable pprof_stable_buildinfo_cgo CC=gcc
           for dir in nativeunwind/elfunwindinfo libpf/pfelf reporter; do
             make -C "$dir/testdata" CC=gcc OBJCOPY=objcopy
           done
