@@ -1,0 +1,237 @@
+---
+# Forgejo Actions check of the riscv64 packaging (packaging/README.md) on
+# x86_64 Fedora runners. Forgejo runs only .forgejo/workflows/ when it exists,
+# so the upstream GitHub workflows in .github/workflows/ do not run here.
+#
+# - cross-build: the collector for riscv64 in both variants, and the ISA
+#   check of each binary (packaging/check-isa.py).
+# - unit-tests: the riscv64 eBPF blob compiles, the Go unit tests run on the
+#   host, and every test binary compiles for riscv64.
+# - sources: the pins of the specs and the PKGBUILD agree, Source0 and
+#   Source1 are made here from the pinned commit and must match the expected
+#   SHA-256, and both Fedora source RPMs build from them.
+#
+# The binary RPMs and the Arch packages need a riscv64 userland (Fedora 45,
+# Arch Linux RISC-V) and are not built here.
+name: riscv64 packaging
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches: [riscv64, 'task/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The Go release the packages were checked with (packaging/README.md).
+  GO_VERSION: 1.27.5
+  GO_SHA256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+  GOTOOLCHAIN: local
+  # The module cache is read-only by default, which keeps the job's
+  # temporary directory from being removed.
+  GOFLAGS: -modcacherw
+
+jobs:
+  cross-build:
+    name: Cross-build (${{ matrix.variant }})
+    runs-on: fedora44
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: generic
+            goriscv64: rva20u64
+            # V and Zbb behind the Go runtime's run-time checks.
+            allow: v,zbb
+          - variant: rvv
+            goriscv64: rva23u64
+            # The SpacemiT K1's extensions that Go may use.
+            allow: >-
+              zba,zbb,zbs,zbc,v,zicond,zicbom,zicbop,zicboz,zihintpause,zfh,zvfh
+    env:
+      GORISCV64: ${{ matrix.goriscv64 }}
+      ISA_ALLOW: ${{ matrix.allow }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Go
+        run: |
+          set -euo pipefail
+          tarball="go${GO_VERSION}.linux-amd64.tar.gz"
+          cd "${RUNNER_TEMP:?}"
+          aria2c --quiet --out "$tarball" "https://go.dev/dl/$tarball"
+          echo "$GO_SHA256  $tarball" | sha256sum -c -
+          tar -xzf "$tarball"
+          mkdir tmp
+          {
+            echo "GOPATH=$RUNNER_TEMP/gopath"
+            echo "GOCACHE=$RUNNER_TEMP/gocache"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+          } >>"$GITHUB_ENV"
+          echo "$RUNNER_TEMP/go/bin" >>"$GITHUB_PATH"
+      - name: Build the collector (GORISCV64=${{ matrix.goriscv64 }})
+        # CGO_ENABLED=0 like the Nix package and the upstream releases; the
+        # RPM and Arch builds link with cgo, which needs a riscv64 C library.
+        run: |
+          set -euo pipefail
+          go version
+          bin="$RUNNER_TEMP/otelcol-ebpf-profiler"
+          cd packaging/collector
+          CGO_ENABLED=0 GOOS=linux GOARCH=riscv64 go build -trimpath \
+            -mod=readonly -tags grpcnotrace,netgo,osusergo -o "$bin" .
+          llvm-readobj --file-headers "$bin" |
+            grep -E '^ *(Format|Arch|Machine):'
+          sha256sum "$bin"
+      - name: ISA check (extensions beyond RV64GC limited to the allowed list)
+        run: |
+          python3 -I packaging/check-isa.py --allow "$ISA_ALLOW" \
+            "$RUNNER_TEMP/otelcol-ebpf-profiler"
+
+  unit-tests:
+    name: Unit tests
+    runs-on: fedora44
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Go
+        run: |
+          set -euo pipefail
+          tarball="go${GO_VERSION}.linux-amd64.tar.gz"
+          cd "${RUNNER_TEMP:?}"
+          aria2c --quiet --out "$tarball" "https://go.dev/dl/$tarball"
+          echo "$GO_SHA256  $tarball" | sha256sum -c -
+          tar -xzf "$tarball"
+          mkdir tmp
+          {
+            echo "GOPATH=$RUNNER_TEMP/gopath"
+            echo "GOCACHE=$RUNNER_TEMP/gocache"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+          } >>"$GITHUB_ENV"
+          echo "$RUNNER_TEMP/go/bin" >>"$GITHUB_PATH"
+      - name: Compile the riscv64 eBPF programs
+        # With the runner's LLVM, not the clang-17 that support/ebpf/Makefile
+        # names. The packages embed the committed blob; whether this build is
+        # byte-identical is reported, not required.
+        run: |
+          set -euo pipefail
+          clang --version
+          blob="$RUNNER_TEMP/tracer.ebpf.riscv64"
+          make -C support/ebpf TARGET_ARCH=riscv64 BPF_CLANG=clang \
+            BPF_LINK=llvm-link LLC=llc STRIP=llvm-strip TRACER_NAME="$blob"
+          if cmp -s "$blob" support/ebpf/tracer.ebpf.riscv64; then
+            echo "identical to the committed support/ebpf/tracer.ebpf.riscv64"
+          else
+            echo "differs from the committed support/ebpf/tracer.ebpf.riscv64"
+          fi
+      - name: Test fixtures
+        # The Makefile's test-deps without the static cgo pprof binaries,
+        # which only the integration tests use.
+        run: |
+          set -euo pipefail
+          for dir in nativeunwind/elfunwindinfo libpf/pfelf reporter; do
+            make -C "$dir/testdata" CC=gcc OBJCOPY=objcopy
+          done
+      - name: Go unit tests (host)
+        # support/rv64unwind_test.go skips without qemu-riscv64; the
+        # tools/coredump tests (amd64 and arm64 core dumps from a remote
+        # store) are not run.
+        run: CGO_ENABLED=1 go test -tags osusergo,netgo ./...
+      - name: Go test binaries compile for riscv64
+        # -exec /bin/true: built, not run; the runner cannot run riscv64.
+        run: |
+          GOARCH=riscv64 CGO_ENABLED=0 go test -count=1 -tags osusergo,netgo \
+            -exec /bin/true ./...
+
+  sources:
+    name: Package sources and source RPMs
+    runs-on: fedora44
+    timeout-minutes: 30
+    env:
+      # SHA-256 of Source1, otelcol-ebpf-profiler-vendor-<commit>.tar.xz,
+      # for the commit the specs pin. Update it with the pin.
+      VENDOR_SHA256: >-
+        27b7af05b64876658ec6d3925f71c620a2e2f36b4bf8dfb45e9d0a10519edbd5
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # The pinned commit and its commit count.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Go
+        run: |
+          set -euo pipefail
+          tarball="go${GO_VERSION}.linux-amd64.tar.gz"
+          cd "${RUNNER_TEMP:?}"
+          aria2c --quiet --out "$tarball" "https://go.dev/dl/$tarball"
+          echo "$GO_SHA256  $tarball" | sha256sum -c -
+          tar -xzf "$tarball"
+          mkdir tmp
+          {
+            echo "GOPATH=$RUNNER_TEMP/gopath"
+            echo "GOCACHE=$RUNNER_TEMP/gocache"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+          } >>"$GITHUB_ENV"
+          echo "$RUNNER_TEMP/go/bin" >>"$GITHUB_PATH"
+      - name: The pins agree
+        run: |
+          set -euo pipefail
+          packaging/fedora/make-rvv-spec.py --check
+          # shellcheck disable=SC1091,SC2154
+          read -r collector commit pkgver sha < <(
+            cd packaging/arch && . ./PKGBUILD &&
+              echo "$_collector $_commit $pkgver ${sha256sums[0]}")
+          commit=$(git rev-parse --verify "$commit^{commit}")
+          count=$(git rev-list --count "$commit")
+          date=$(TZ=UTC git log -1 --date=format-local:%Y%m%d --format=%cd \
+            "$commit")
+          echo "pinned commit $commit ($count commits, $date)"
+          test "$pkgver" = "$collector.r$count.g${commit:0:7}"
+          grep -Fqx $'\t'"pkgver = $pkgver" packaging/arch/.SRCINFO
+          grep -Fqx $'\t'"sha256sums = $sha" packaging/arch/.SRCINFO
+          for spec in packaging/fedora/otelcol-ebpf-profiler{,-rvv}.spec; do
+            version=$(rpmspec -q --srpm --qf '%{version}' "$spec")
+            test "$version" = "$collector^${date}git${commit:0:7}"
+            parsed=$(rpmspec -P "$spec")
+            grep -Fq "/archive/$commit/" <<<"$parsed"
+          done
+          {
+            echo "PIN_COMMIT=$commit"
+            echo "SOURCE0_SHA256=$sha"
+          } >>"$GITHUB_ENV"
+      - name: Source0 (as GitHub serves it) and Source1
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sources"
+          mkdir "$out"
+          source0="$out/opentelemetry-ebpf-profiler-${PIN_COMMIT:0:12}.tar.gz"
+          git archive --format=tar \
+            --prefix="opentelemetry-ebpf-profiler-$PIN_COMMIT/" "$PIN_COMMIT" |
+            gzip -cn >"$source0"
+          source1=$(packaging/make-vendor-tarball.sh "$PIN_COMMIT" "$out")
+          sha256sum "$source0" "$source1"
+          echo "$SOURCE0_SHA256  $source0" | sha256sum -c -
+          echo "$VENDOR_SHA256  $source1" | sha256sum -c -
+          cp packaging/fedora/go-vendor-tools.toml "$out/"
+      - name: Fedora 45 source RPMs
+        run: |
+          set -euo pipefail
+          for spec in otelcol-ebpf-profiler otelcol-ebpf-profiler-rvv; do
+            rpmbuild -bs --define "_sourcedir $RUNNER_TEMP/sources" \
+              --define "_srcrpmdir $RUNNER_TEMP/srpms" --define 'dist .fc45' \
+              "packaging/fedora/$spec.spec"
+          done
+          for srpm in "$RUNNER_TEMP"/srpms/*.src.rpm; do
+            rpm -qp --qf '%{NVR} %{EXCLUSIVEARCH}\n[  %{SOURCE}\n]' "$srpm"
+          done
