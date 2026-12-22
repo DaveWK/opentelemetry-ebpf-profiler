@@ -2,9 +2,11 @@
 # Build containers of the emulated jobs in
 # .forgejo/workflows/riscv64-packages-emulated.yml, run through podman-remote
 # on the runner host. A cancelled job leaves its container running on the
-# host, so each container carries the label otelcol-ebpf-profiler-ci=JOB, a
-# name with the run id, and a hard time limit, and the job's first step
-# removes the stopped containers that earlier runs of it left.
+# host, so each container carries the label
+# otelcol-ebpf-profiler-ci=REPOSITORY.JOB (GITHUB_REPOSITORY with every
+# character other than letters, digits, '.', '_' and '-' made '-'), a name
+# with the run id, and a hard time limit, and the job's first step removes
+# the stopped containers that earlier runs of the same job left.
 #
 #   ci-container.sh clean JOB
 #       Remove JOB's exited and never-started containers; list any still
@@ -15,25 +17,27 @@
 #       require a clean exit, and copy /build/out to OUT_DIR. The container
 #       is removed on exit.
 #
-# CI_CONTAINER_TIMEOUT is the time limit in seconds (default 5400, below the
-# jobs' timeout-minutes).
+# CI_CONTAINER_TIMEOUT is the time limit in seconds (default 10800, 180
+# minutes: below the jobs' 210 timeout-minutes less the steps before it).
 set -euo pipefail
 label=otelcol-ebpf-profiler-ci
+repo=${GITHUB_REPOSITORY:?}
+repo=${repo//[^A-Za-z0-9._-]/-}
 
 usage() {
-  sed -n '9,16p' "$0" >&2
+  sed -n '/^#   ci-container.sh clean/,/is removed on exit/p' "$0" >&2
   exit 2
 }
 
 clean() {
   local job=$1 ids running
-  ids=$(podman-remote ps -a --filter "label=$label=$job" \
+  ids=$(podman-remote ps -a --filter "label=$label=$repo.$job" \
     --filter status=exited --filter status=created --format '{{.ID}}')
   for id in $ids; do
     podman-remote rm "$id"
   done
-  running=$(podman-remote ps --filter "label=$label=$job" \
-    --format '{{.Names}} up {{.RunningFor}}')
+  running=$(podman-remote ps --filter "label=$label=$repo.$job" \
+    --format '{{.Names}} started {{.RunningFor}}')
   if [ -n "$running" ]; then
     echo "still running, until its time limit:" >&2
     echo "$running" >&2
@@ -52,11 +56,14 @@ run() {
   shift
   name="otelcol-ci-$job-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:-1}"
   cid=$(podman-remote create --platform linux/riscv64 --pull=never \
-    --timeout "${CI_CONTAINER_TIMEOUT:-5400}" --name "$name" \
-    --label "$label=$job" "${opts[@]}" "$image" "$@")
+    --timeout "${CI_CONTAINER_TIMEOUT:-10800}" --name "$name" \
+    --label "$label=$repo.$job" "${opts[@]}" "$image" "$@")
   trap 'podman-remote rm -f "$cid" >/dev/null' EXIT
   podman-remote cp "$in" "$cid:/build"
   podman-remote start --attach "$cid" || status=$?
+  # The attached stream can end before the container does; the container
+  # still stops at its time limit.
+  podman-remote wait "$cid" >/dev/null
   state=$(podman-remote inspect "$cid" \
     --format '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}')
   echo "start --attach exit status $status; container status, exit" \
